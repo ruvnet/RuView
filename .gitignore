@@ -298,4 +298,6 @@ ruvector.db
 # sensing-server runtime artifacts written by its test suite (trained model
 # snapshots + the generated session-secret) — never tracked
 v2/crates/wifi-densepose-sensing-server/data/
+# generated browser-session signing secret — never tracked
+v2/data/session-secret
 *.proptest-regressions
