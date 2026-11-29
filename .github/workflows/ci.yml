@@ -306,6 +306,39 @@ jobs:
           integration-junit.xml
           htmlcov/
 
+  # ADR-063 sensor-fusion contract gate. The two SG tests under scripts/tests/
+  # pin the mmWave + WiFi-CSI fusion bridge's CLI/parsers and the hand-off to
+  # the Neo4j sensing MCP sink. They are hermetic — no serial hardware, Neo4j
+  # instance or network socket — but the bridge imports `serial` at module load,
+  # so pyserial must be installed (it is NOT in requirements.txt). Run the two
+  # files directly with --no-cov: the root pyproject's addopts inject
+  # --cov=src --cov-fail-under=100, which is meaningless for scripts/ tests.
+  # Kept as a standalone, fast job so a regression here is attributable — the
+  # archive/v1 "test" job above is continue-on-error (frozen reference code).
+  fusion-bridge-tests:
+    name: ADR-063 Fusion Bridge / Sensing Sink Contract
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+    - name: Set up Python
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: Install test dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install pytest pyserial
+
+    - name: Run fusion bridge + sensing sink contract tests
+      run: |
+        python -m pytest \
+          scripts/tests/test_mmwave_fusion_bridge.py \
+          scripts/tests/test_fusion_sink_contract.py \
+          -q --no-cov
+
   # Performance and Load Tests
   # NOTE: tests/performance/locustfile.py and the src.api.main app path both
   # predate the v1→archive/v1 reorganisation. continue-on-error: true until a
