@@ -20,6 +20,8 @@ and the portable contributor harness in `harness/ruview/`.
   personal data, or unreviewed generated artifacts.
 - Validate all process, file, path, MCP, network, hardware, and FFI inputs.
   Default to read-only and least authority.
+- Use `/media/scott/data` (the persistent data drive) for scratch, staging,
+  logs, and generated artifacts. Do not write to `/tmp`.
 - Permission/sandbox bypasses are prohibited. Writes, hardware actions,
   publication, spending, and learning promotion need explicit authorization.
 - Accuracy/performance claims must be `MEASURED` with a reproducer, `CLAIMED`,
