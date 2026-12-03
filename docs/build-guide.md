@@ -184,6 +184,9 @@ A high-performance Rust port with ~810x speedup over the Python pipeline for the
   # Ubuntu/Debian
   sudo apt-get install build-essential gfortran libopenblas-dev pkg-config
 
+  # openSUSE
+  sudo zypper install gcc gcc-c++ make gcc-fortran openblas-devel pkg-config
+
   # macOS
   brew install openblas
   ```
