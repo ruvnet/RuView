@@ -189,4 +189,18 @@ ignore = [
     "RUSTSEC-2026-0368",   # zip: extract() symlink target escapes destination
     "RUSTSEC-2026-0369",   # zip: extract() applies permissions through symlinks
     "RUSTSEC-2026-0429",   # zip: extract() aborts on oversized symlink entry
+
+    # -----------------------------------------------------------------------
+    # curve25519-dalek 4.1.3 — RUSTSEC-2026-0620
+    # Wrong scalar-multiplication results in the AVX-512 backend. Serial, fiat
+    # and AVX2 backends are unaffected. Fixed only in >= 5.1.0.
+    # NOT REACHABLE from this workspace: per the advisory, 4.0.0-4.1.3 builds
+    # that backend only on a nightly compiler. v2/rust-toolchain.toml pins
+    # stable 1.89 and no workflow or Dockerfile selects nightly (verified
+    # 2026-12-02). Building this workspace with nightly on an AVX-512 machine
+    # voids this exception; use --cfg curve25519_dalek_backend="serial" there.
+    # Mitigation: move to ed25519-dalek 3 / x25519-dalek 3 (a major bump in
+    # homecore-hap, homecore-plugins, cog-ha-matter and vendored rufield),
+    # then delete this entry.
+    "RUSTSEC-2026-0620",   # curve25519-dalek: AVX-512 backend arithmetic
 ]

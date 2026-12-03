@@ -15355,7 +15355,9 @@ async fn main() {
         );
         wifi_densepose_sensing_server::host_validation::HostAllowlist::disabled()
     } else {
-        let discovery_label = installation_id.as_deref().unwrap_or("installation");
+        // Only an operator-chosen ID names the host. The generated ID stays
+        // private so the default `ruview-installation.local` keeps working.
+        let discovery_label = args.installation_id.as_deref().unwrap_or("installation");
         let discovery_host =
             wifi_densepose_sensing_server::discovery::discovery_hostname(discovery_label);
         let allowlist =
@@ -15618,7 +15620,7 @@ async fn main() {
         args.http_port
     );
 
-    let discovery_label = installation_id.as_deref().unwrap_or("installation");
+    let discovery_label = args.installation_id.as_deref().unwrap_or("installation");
     let discovery_hostname =
         wifi_densepose_sensing_server::discovery::discovery_hostname(discovery_label);
     let _discovery_advertiser = if args.no_mdns || bind_ip.is_loopback() {

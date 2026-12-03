@@ -134,8 +134,8 @@ sudo zypper install -y \
   gcc gcc-c++ make pkg-config \
   glib2-devel gtk3-devel \
   libsoup-devel \
-  pkgconfig(javascriptcoregtk-4.1) \
-  pkgconfig(webkit2gtk-4.1)
+  'pkgconfig(javascriptcoregtk-4.1)' \
+  'pkgconfig(webkit2gtk-4.1)'
 ```
 
 This prepares the native GTK/WebKit dependencies used by the desktop/Tauri crates in this workspace.
@@ -2883,8 +2883,8 @@ sudo zypper install -y \
   gcc gcc-c++ make pkg-config \
   glib2-devel gtk3-devel \
   libsoup-devel \
-  pkgconfig(javascriptcoregtk-4.1) \
-  pkgconfig(webkit2gtk-4.1)
+  'pkgconfig(javascriptcoregtk-4.1)' \
+  'pkgconfig(webkit2gtk-4.1)'
 ```
 
 Then rerun:

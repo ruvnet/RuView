@@ -262,11 +262,24 @@ pub fn resolve_installation_id(explicit: Option<&str>, data_dir: &Path) -> Optio
     }
 
     let path = installation_id_path_in(data_dir);
-    if let Ok(existing) = fs::read_to_string(&path) {
-        let trimmed = existing.trim();
-        if !trimmed.is_empty() && installation_binding(trimmed).is_ok() {
-            tracing::info!(path = %path.display(), "Loaded installation id");
-            return Some(trimmed.to_string());
+    match fs::read_to_string(&path) {
+        Ok(existing) => {
+            let trimmed = existing.trim();
+            if installation_binding(trimmed).is_ok() {
+                tracing::info!(path = %path.display(), "Loaded installation id");
+                return Some(trimmed.to_string());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            // Never replace an identity we merely failed to read: saved
+            // baselines are bound to it.
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "Could not read installation id; leaving it unset"
+            );
+            return None;
         }
     }
 
@@ -877,6 +890,15 @@ mod tests {
 
         let second = resolve_installation_id(None, dir.path()).expect("reloaded id");
         assert_eq!(second, first);
+    }
+
+    #[test]
+    fn resolve_installation_id_keeps_an_unreadable_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = installation_id_path_in(dir.path());
+        fs::write(&path, [0xff_u8, 0xfe]).unwrap();
+        assert_eq!(resolve_installation_id(None, dir.path()), None);
+        assert_eq!(fs::read(&path).unwrap(), [0xff_u8, 0xfe]);
     }
 
     #[test]
