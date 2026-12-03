@@ -85,6 +85,9 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 # Required system dependencies (Ubuntu/Debian)
 sudo apt-get install -y build-essential pkg-config libssl-dev
+
+# Required system dependencies (openSUSE)
+sudo zypper install -y gcc gcc-c++ make pkg-config libopenssl-devel
 ```
 
 ### Building from Source
