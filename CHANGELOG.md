@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Calibration can be promoted without `RUVIEW_INSTALLATION_ID` (#2622, #2642).**
+  The server creates a private installation ID in its data directory when none
+  is configured. The mDNS hostname does not change, and an ID file that cannot
+  be read is left alone.
+- **The Observatory never shows demo data as live (#2602).** Demo mode has a
+  permanent banner. A dropped or stale live connection shows an empty room
+  under "NO LIVE DATA" and keeps reconnecting.
+- **ESP32 telemetry bridges reject malformed data (#2654, #2655).** The C6
+  watcher drops frames with non-finite values, and the Python sensing bridge
+  answers 503 instead of serving a malformed snapshot.
+- **`seed_csi_bridge.py --raw-csi {ingest,drop,fallback}` (#2618)** controls
+  whether raw CSI frames become placeholder vectors. The default is unchanged.
+- **openSUSE build instructions and `install.sh` support (#2670)**, and unique
+  temp directories in the homecore plugin tests (#2609).
+- **RUSTSEC-2026-0620 (curve25519-dalek, AVX-512 backend only)** is recorded as
+  unreachable on the pinned stable toolchain, with the conditions that void
+  the exception.
+
 - **ruv-FANN proof tooling and a default-off server shadow (ADR-426).**
   `ruview-fann-repro` checks whether a fit is reproducible across machines;
   `ruview-fann-fit` exports a head from Train rows; `ruview-fann-replay

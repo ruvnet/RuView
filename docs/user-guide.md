@@ -127,6 +127,17 @@ sudo apt install -y \
   libwebkit2gtk-4.1-dev
 ```
 
+On openSUSE, install the equivalent packages:
+
+```bash
+sudo zypper install -y \
+  gcc gcc-c++ make pkg-config \
+  glib2-devel gtk3-devel \
+  libsoup-devel \
+  'pkgconfig(javascriptcoregtk-4.1)' \
+  'pkgconfig(webkit2gtk-4.1)'
+```
+
 This prepares the native GTK/WebKit dependencies used by the desktop/Tauri crates in this workspace.
 
 ```bash
@@ -2562,6 +2573,9 @@ pip install esptool pyyaml esp-idf-nvs-partition-gen
 ```bash
 # Linux only — needed for virtual network bridges
 sudo apt install socat bridge-utils iproute2
+
+# openSUSE
+sudo zypper install socat bridge-utils iproute2
 ```
 
 ### The `qemu-cli.sh` Command
@@ -2860,6 +2874,17 @@ sudo apt install -y \
   libsoup-3.0-dev \
   libjavascriptcoregtk-4.1-dev \
   libwebkit2gtk-4.1-dev
+```
+
+On openSUSE, install the equivalent packages:
+
+```bash
+sudo zypper install -y \
+  gcc gcc-c++ make pkg-config \
+  glib2-devel gtk3-devel \
+  libsoup-devel \
+  'pkgconfig(javascriptcoregtk-4.1)' \
+  'pkgconfig(webkit2gtk-4.1)'
 ```
 
 Then rerun:
