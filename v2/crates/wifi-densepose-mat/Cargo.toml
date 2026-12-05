@@ -91,6 +91,14 @@ geo = "0.27"
 # Real serial CSI ingest (ESP32) — optional, native deps gated behind `serial`.
 serialport = { version = "4.3", optional = true }
 
+# `process` is needed by the `lsmod` check in integration/hardware_adapter.rs,
+# which only exists on Linux. Like `macros` above, it was only satisfied by
+# feature unification, so `cargo check -p wifi-densepose-mat
+# --no-default-features` failed on Linux. Linux-only, so wasm builds don't
+# get tokio's process support.
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio = { version = "1.35", features = ["process"] }
+
 [dev-dependencies]
 tokio-test = "0.4"
 criterion = { version = "0.5", features = ["html_reports"] }
