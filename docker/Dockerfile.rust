@@ -43,7 +43,14 @@ RUN cargo build --locked --release -p wifi-densepose-sensing-server --features "
 # Stage 2: Runtime
 FROM debian:bookworm-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Apply the Debian security updates published since the base image was
+# built: Docker Hub's bookworm-slim can lag them. On 2026-12-03 Trivy found
+# six fixed HIGH findings (PAM, zlib, zstd) in an image built without this.
+# --with-new-pkgs lets an update that needs a new dependency install it
+# instead of being held back; nothing is removed.
+RUN apt-get update \
+    && apt-get upgrade -y --with-new-pkgs --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
