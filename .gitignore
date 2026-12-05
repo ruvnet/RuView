@@ -310,10 +310,25 @@ ruvector.db
 # sensing-server runtime artifacts written by its test suite (trained model
 # snapshots + the generated session-secret) — never tracked
 v2/crates/wifi-densepose-sensing-server/data/
-# The server also writes this secret when launched from v2/. Keep the rule
-# file-specific so tracked datasets below v2/data remain visible.
-/v2/data/session-secret
-/v2/data/installation-id
+# The server keeps its runtime state in its data directory (`--data-dir` /
+# RUVIEW_DATA_DIR, default `data` relative to where it runs: usually data/
+# at the repo root or v2/data/). It holds a session secret, the Matter
+# bridge's fabric storage, per-install ids, calibration and trained models,
+# so none of it is tracked. The rules name each file or folder instead of
+# the whole directory, so tracked datasets in a data/ folder stay visible.
+# Names only the server uses are ignored at any depth; the generic ones
+# (config.json, models/) only in the two usual places.
+**/data/session-secret
+**/data/installation-id
+**/data/mqtt_client_id
+**/data/motion_calibration.json
+**/data/adaptive_model.json
+**/data/matter/
+**/data/calibration/
+/data/config.json
+/v2/data/config.json
+/data/models/
+/v2/data/models/
 *.proptest-regressions
 
 # ADR-324: wasm-bindgen output for ruview-offaxis is generated locally
@@ -326,5 +341,5 @@ scripts/fal-visual-teacher/training-data/
 scripts/fal-visual-teacher/training-data.zip
 scripts/fal-visual-teacher/output/
 
-# Trained adaptive classifier (auto-created at runtime; #2135)
-/v2/data/adaptive_model.json
+# Trained adaptive classifier (auto-created at runtime; #2135): covered by
+# **/data/adaptive_model.json in the sensing-server block above.
