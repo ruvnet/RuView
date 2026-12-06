@@ -328,3 +328,4 @@ scripts/fal-visual-teacher/output/
 
 # Trained adaptive classifier (auto-created at runtime; #2135)
 /v2/data/adaptive_model.json
+.claude/settings.local.json
