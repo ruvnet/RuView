@@ -52,6 +52,7 @@ RUN apt-get update \
     && apt-get upgrade -y --with-new-pkgs --no-install-recommends \
     && apt-get install -y --no-install-recommends \
     ca-certificates \
+    && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
