@@ -7,7 +7,7 @@ broadcasts three structured message types over `ws://<host>:<port>/ws/sensing`:
 |---|---|---|
 | `connection_established` | 2596 | `{node_id, version, capabilities}` |
 | `pose_data` | 2655 | `{node_id, timestamp, persons: [...], confidence}` |
-| `edge_vitals` | 4548 | `{node_id, presence, fall_detected, motion, breathing_rate_bpm, heartrate_bpm, ...}` |
+| `edge_vitals` | 4548 | `{node_id, presence, fall_detected, motion, breathing_rate_bpm, ...}` |
 
 `SensingClient` is a pure-Python asyncio wrapper around `websockets>=12`
 that connects, decodes JSON, and yields typed dataclasses.
@@ -26,7 +26,7 @@ async def main():
 
 asyncio.run(main())
 ```
-"""  # noqa: E501 — markdown table rows above must stay on one line
+"""
 
 from __future__ import annotations
 
