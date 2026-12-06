@@ -267,15 +267,15 @@ mod tests {
     async fn forward_keeps_going_after_the_broadcast_lags() {
         let (tx, jrx) = broadcast::channel::<String>(2);
         let (vtx, mut vrx) = broadcast::channel::<VitalsSnapshot>(64);
-        let task = tokio::spawn(forward(jrx, vtx, SensingBridge::new("ruview")));
-
-        // Single-threaded test runtime: the task doesn't run until we yield,
-        // so these ten sends overflow a capacity-2 channel.
+        // Overflow the capacity-2 channel before spawning the forwarder so
+        // jrx is guaranteed to see RecvError::Lagged on its first recv(),
+        // regardless of Tokio runtime flavor or task scheduling.
         for _ in 0..10 {
             tx.send(update(false)).unwrap();
         }
         tx.send("not json".into()).unwrap();
-        tokio::task::yield_now().await;
+
+        let task = tokio::spawn(forward(jrx, vtx, SensingBridge::new("ruview")));
 
         // Drain what made it through the lag, then send one fresh update.
         // The drain stops on a closed channel too, so a forwarder that has
