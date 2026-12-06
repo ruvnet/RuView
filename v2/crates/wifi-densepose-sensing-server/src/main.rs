@@ -5762,7 +5762,8 @@ fn plan_source(
         // frames. Before #2097 these names fell into a catch-all that bound no
         // receiver, so nothing was ever ingested. Never run the ESP32-shaped
         // simulator alongside a vendor feed.
-        "mediatek" | "qualcomm" | "realtek" | "realtek_csi" => SourcePlan {
+        // (`mediatek` has its own arm above, with the same plan.)
+        "qualcomm" | "realtek" | "realtek_csi" => SourcePlan {
             initial_source: requested.to_string(),
             bind_udp: true,
             run_simulator: false,
@@ -14969,7 +14970,7 @@ async fn main() {
     // Populated inside the `multistatic_fuser` field initializer below, then
     // threaded into `engine_bridge` so both fusion paths honor the same
     // WDP_TDM_SLOTS/WDP_GUARD_INTERVAL_US-derived guard (#1049/#1057).
-    let mut engine_bridge_multistatic_cfg: Option<MultistaticConfig> = None;
+    let engine_bridge_multistatic_cfg: Option<MultistaticConfig>;
     let mut node_positions_config: HashMap<u8, [f32; 3]> = HashMap::new();
     // The same map for the governed fuser behind `engine_bridge`, which
     // otherwise places every node at the origin.
