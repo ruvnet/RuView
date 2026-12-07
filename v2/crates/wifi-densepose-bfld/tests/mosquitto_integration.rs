@@ -38,11 +38,14 @@ fn broker_env() -> Option<(String, u16)> {
 }
 
 fn unique_client_id(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    format!("{prefix}-{nanos}")
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{nanos}-{seq}")
 }
 
 fn sample_event(node_id: &str) -> BfldEvent {
@@ -94,7 +97,10 @@ fn spawn_subscriber(
                         break;
                     }
                 }
-                Err(_) => break,
+                Err(err) => {
+                    eprintln!("bfld-sub eventloop error: {err}");
+                    break;
+                }
                 _ => {}
             }
         }
@@ -218,4 +224,11 @@ fn live_broker_restricted_event_omits_identity_risk() {
         !messages.iter().any(|(t, _)| t.contains("identity_risk")),
         "Restricted class must not publish identity_risk topic, got {messages:?}",
     );
+}
+
+#[test]
+fn unique_client_ids_never_collide() {
+    let a = unique_client_id("bfld-sub");
+    let b = unique_client_id("bfld-sub");
+    assert_ne!(a, b, "parallel subscribers must never share a client_id");
 }
