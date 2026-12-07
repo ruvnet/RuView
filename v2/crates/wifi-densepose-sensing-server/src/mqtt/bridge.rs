@@ -107,10 +107,12 @@ impl SensingBridge {
             Some(acc.map_or(c, |a| a.min(c)))
         })
         .unwrap_or(0.0);
-        let n_persons = v["persons"]
-            .as_array()
-            .map(|a| a.len() as u32)
-            .or_else(|| v["estimated_persons"].as_u64().map(|x| x as u32))
+        // `estimated_persons` first: `persons` is the tracker's track list,
+        // which still holds coasting (lost) tracks and overcounts.
+        let n_persons = v["estimated_persons"]
+            .as_u64()
+            .map(|x| x as u32)
+            .or_else(|| v["persons"].as_array().map(|a| a.len() as u32))
             .unwrap_or(0);
 
         // Room-level aggregate: the no-nodes fallback, and the per-node default
@@ -284,6 +286,20 @@ mod tests {
         assert_eq!(n1.vital_confidence, 0.7);
         assert!(n1.presence_score > 0.0);
         assert_eq!(n2.presence_score, 0.0);
+    }
+
+    /// `persons` holds the pose tracker's confirmed tracks, which include
+    /// coasting (`Lost`) ones, so with one person in the room it can list 4-5
+    /// entries. `estimated_persons` is the server's actual count.
+    #[test]
+    fn person_count_prefers_estimate_over_tracked_persons() {
+        let v = json!({
+            "type": "sensing_update", "timestamp": 1.0,
+            "classification": { "presence": true, "motion_level": "present_still", "confidence": 0.8 },
+            "persons": [{}, {}, {}, {}],
+            "estimated_persons": 1
+        });
+        assert_eq!(snaps(v, "c")[0].n_persons, 1);
     }
 
     #[test]
