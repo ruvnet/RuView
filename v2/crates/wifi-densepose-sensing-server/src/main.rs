@@ -11248,21 +11248,37 @@ async fn nodes_endpoint(State(state): State<SharedState>) -> Json<serde_json::Va
     }))
 }
 
-async fn info_page() -> Html<String> {
-    Html(
+/// Root page. `ws_port` is the configured `--ws-port`; this page used to
+/// print a hardcoded `:8765` (the default), which was wrong whenever the
+/// server runs on another port, e.g. `--ws-port 3001` as in the user guide.
+async fn info_page(ws_port: u16) -> Html<String> {
+    Html(format!(
         "<html><body>\
          <h1>WiFi-DensePose Sensing Server</h1>\
          <p>Rust + Axum + RuVector</p>\
+         <p><a href='/ui/index.html'>Open the dashboard</a></p>\
          <ul>\
          <li><a href='/health'>/health</a> — Server health</li>\
          <li><a href='/api/v1/sensing/latest'>/api/v1/sensing/latest</a> — Latest sensing data</li>\
          <li><a href='/api/v1/vital-signs'>/api/v1/vital-signs</a> — Vital sign estimates (HR/RR)</li>\
          <li><a href='/api/v1/model/info'>/api/v1/model/info</a> — RVF model container info</li>\
-         <li>ws://localhost:8765/ws/sensing — WebSocket stream</li>\
+         <li>/ws/sensing on this port, or ws://localhost:{ws_port}/ws/sensing — WebSocket stream</li>\
          </ul>\
          </body></html>"
-         .to_string()
-    )
+    ))
+}
+
+#[cfg(test)]
+mod info_page_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn info_page_shows_configured_ws_port() {
+        let Html(body) = info_page(3001).await;
+        assert!(body.contains("ws://localhost:3001/ws/sensing"));
+        assert!(!body.contains("8765"));
+        assert!(body.contains("href='/ui/index.html'"));
+    }
 }
 
 /// Resolve `--node-positions` entries to the currently active node IDs.
@@ -15417,8 +15433,9 @@ async fn main() {
 
     // HTTP server (serves UI + full DensePose-compatible REST API)
     let ui_path = args.ui_path.clone();
+    let ws_port = args.ws_port;
     let http_app = Router::new()
-        .route("/", get(info_page))
+        .route("/", get(move || info_page(ws_port)))
         // Health endpoints (DensePose-compatible)
         .route("/health", get(health))
         .route("/health/health", get(health_system))
