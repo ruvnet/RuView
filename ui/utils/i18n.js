@@ -1,4 +1,4 @@
-// Internationalization - EN/PL language support
+// Internationalization - EN/PL/DE language support
 // Detects browser language, persists choice, translates UI strings
 
 const translations = {
@@ -78,6 +78,30 @@ const translations = {
     'misc.confirm': 'Confirm',
     'misc.settings': 'Settings',
     'misc.language': 'Language'
+  },
+
+  de: {
+    'nav.dashboard': 'Übersicht', 'nav.hardware': 'Hardware', 'nav.demo': 'Live-Demo', 'nav.architecture': 'Architektur',
+    'nav.performance': 'Leistung', 'nav.applications': 'Anwendungen', 'nav.sensing': 'Sensorik', 'nav.training': 'Training',
+    'dashboard.title': 'Revolutionäre Personenerkennung per WLAN',
+    'dashboard.subtitle': 'Personenerkennung durch Wände mit WLAN-Signalen',
+    'dashboard.description': 'KI kann Ganzkörperbewegungen durch Wände hindurch allein mit WLAN-Signalen verfolgen.',
+    'dashboard.status': 'Systemstatus', 'dashboard.metrics': 'Systemwerte', 'dashboard.features': 'Funktionen',
+    'dashboard.liveStats': 'Live-Statistik', 'dashboard.activePersons': 'Aktive Personen', 'dashboard.avgConfidence': 'Ø Sicherheit',
+    'dashboard.totalDetections': 'Erkennungen gesamt', 'dashboard.zoneOccupancy': 'Zonenbelegung',
+    'status.apiServer': 'API-Server', 'status.hardware': 'Hardware', 'status.inference': 'Inferenz', 'status.streaming': 'Streaming', 'status.dataSource': 'Datenquelle',
+    'metrics.cpu': 'CPU-Auslastung', 'metrics.memory': 'Speicherauslastung', 'metrics.disk': 'Festplattenauslastung',
+    'benefit.throughWalls': 'Durch Wände', 'benefit.throughWallsDesc': 'Funktioniert durch feste Hindernisse, ohne Sichtverbindung',
+    'benefit.privacy': 'Datenschutzfreundlich', 'benefit.privacyDesc': 'Keine Kameras, keine Bildaufnahme – nur Analyse von WLAN-Signalen',
+    'benefit.realtime': 'Echtzeit', 'benefit.realtimeDesc': 'Erfasst 24 Körperregionen in Echtzeit bei 100 Hz Abtastrate',
+    'benefit.lowCost': 'Günstig', 'benefit.lowCostDesc': 'Gebaut mit handelsüblicher WLAN-Hardware für ca. 30 $',
+    'stat.bodyRegions': 'Körperregionen', 'stat.samplingRate': 'Abtastrate', 'stat.accuracy': 'Genauigkeit (AP@50)', 'stat.hardwareCost': 'Hardwarekosten',
+    'action.startDetection': 'Erkennung starten', 'action.stopDetection': 'Erkennung stoppen', 'action.toggleTheme': 'Design wechseln',
+    'action.exportData': 'Daten exportieren', 'action.screenshot': 'Screenshot aufnehmen',
+    'conn.connected': 'Verbunden', 'conn.connecting': 'Verbinde...', 'conn.offline': 'Offline', 'conn.reconnecting': 'Verbindung wird wiederhergestellt...',
+    'conn.live': 'Live', 'conn.simulated': 'Simuliert',
+    'misc.loading': 'Lädt...', 'misc.error': 'Ein Fehler ist aufgetreten', 'misc.noData': 'Keine Daten vorhanden', 'misc.close': 'Schließen',
+    'misc.cancel': 'Abbrechen', 'misc.confirm': 'Bestätigen', 'misc.settings': 'Einstellungen', 'misc.language': 'Sprache'
   },
 
   pl: {
@@ -173,6 +197,7 @@ export class I18n {
   detectLocale() {
     const lang = navigator.language?.toLowerCase() || 'en';
     if (lang.startsWith('pl')) return 'pl';
+    if (lang.startsWith('de')) return 'de';
     return 'en';
   }
 
@@ -239,6 +264,7 @@ export class I18n {
       <select id="lang-selector" class="lang-selector" aria-label="Language">
         <option value="en">EN</option>
         <option value="pl">PL</option>
+        <option value="de">DE</option>
       </select>
     `;
 
