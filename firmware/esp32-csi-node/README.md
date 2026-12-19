@@ -308,7 +308,8 @@ board default and emits no antenna-path claim.
 
 ```bash
 # Keep the WiFi password in an owner-only file, not on the command line.
-printf '%s\n' 'YourPass' > ~/.wifi-pass && chmod 600 ~/.wifi-pass
+# This asks for it without echoing, so it stays out of shell history too.
+( umask 077; printf 'WiFi password: '; read -rs pw; echo; printf '%s\n' "$pw" > ~/.wifi-pass )
 python firmware/esp32-csi-node/provision.py --port COM7 \
   --ssid "YourSSID" --password-file ~/.wifi-pass --target-ip 192.168.1.20
 ```
