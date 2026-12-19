@@ -1,12 +1,12 @@
 # /ruview-provision — provision an ESP32 sensing node
 
-Write NVS config to a RuView ESP32 node. Args: `$ARGUMENTS` (expect `--port`, `--ssid`, `--password`, `--target-ip`, optional `--channel`, `--filter-mac`). Default port `COM8`.
+Write NVS config to a RuView ESP32 node. Args: `$ARGUMENTS` (expect `--port`, `--ssid`, `--password-file`, `--target-ip`, optional `--channel`, `--filter-mac`). Default port `COM8`. Never ask for the WiFi password itself or pass it with `--password`: command-line arguments end up in shell history, process listings and this transcript. If the user has no password file, ask them to create one in their own terminal with `( umask 077; printf 'WiFi password: '; read -rs pw; echo; printf '%s\n' "$pw" > ~/.wifi-pass )`, or to run the command themselves without a password flag so `provision.py` asks for it without echoing.
 
 First get the authoritative flag list: `python firmware/esp32-csi-node/provision.py --help` (on Windows prefix `PYTHONUTF8=1 PYTHONIOENCODING=utf-8` — the help text has non-ASCII and crashes under cp1252). Then run:
 
 ```
 python firmware/esp32-csi-node/provision.py --port COM8 \
-  --ssid "<SSID>" --password "<PW>" --target-ip <SINK_IP> --target-port 5005 --node-id <0-255> \
+  --ssid "<SSID>" --password-file <PATH> --target-ip <SINK_IP> --target-port 5005 --node-id <0-255> \
   [--channel <N>] [--filter-mac <AA:BB:CC:DD:EE:FF>] [--hop-channels 1,6,11 --hop-dwell 200] \
   [--tdm-slot <i> --tdm-total <n>] [--edge-tier 0|1|2] [--pres-thresh 50] [--fall-thresh 15000] \
   [--vital-win 300] [--vital-int 1000] [--subk-count 32] \

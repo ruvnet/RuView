@@ -23,7 +23,8 @@ The ESP32 firmware auto-detects an attached MR60BHA2 or LD2410 and emits **48-by
 
 ```bash
 # Provision the radar/fusion node (same provision.py; the firmware probes for the radar on boot)
-python firmware/esp32-csi-node/provision.py --port COM8 --ssid "WiFi" --password "secret" --target-ip 192.168.1.20
+# (~/.wifi-pass: the owner-only password file from ruview-hardware-setup)
+python firmware/esp32-csi-node/provision.py --port COM8 --ssid "WiFi" --password-file ~/.wifi-pass --target-ip 192.168.1.20
 # Confirm: serial monitor should report which radar was detected and start emitting fused vitals
 ```
 
