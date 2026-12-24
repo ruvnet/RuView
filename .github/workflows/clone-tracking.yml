@@ -12,15 +12,17 @@ name: GitHub Clone Tracking → data/clone-data.rvf
 #   - file is idempotent: per-day entries are keyed by `timestamp` so a
 #     downstream reader can dedupe across overlapping snapshot windows
 #
-# Schedule: every 14 days (1st + 15th of each month, ~14-day cadence in
-# practice). Workflow can also be dispatched manually for backfill or test.
+# Schedule: weekly, every Monday. Each snapshot covers 14 days, so consecutive
+# snapshots overlap by a week and one late or failed run loses nothing.
+# Workflow can also be dispatched manually for backfill or test.
 
 on:
   schedule:
-    # 01:23 UTC on the 1st and 15th of every month — close to 14-day cadence
-    # without cron's "every 14 days" monthly-reset weirdness. Picking :23
-    # avoids the cron herd on :00.
-    - cron: '23 1 1,15 * *'
+    # 01:23 UTC every Monday. The earlier 1st + 15th schedule left 16 to 17
+    # days between the 15th and the next 1st in 30 and 31-day months, longer
+    # than the 14 days GitHub retains, so 2 to 3 days a month were never
+    # captured. Picking :23 avoids the cron herd on :00.
+    - cron: '23 1 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -94,7 +96,7 @@ jobs:
               segments: ["metadata", "clone_snapshot", "view_snapshot"],
               created_at: $ts,
               custom: {
-                cadence: "twice monthly (1st and 15th, ~14-day intervals)",
+                cadence: "weekly (Mondays); 14-day windows overlap by a week",
                 idempotency_key: "timestamp (per-day records de-duplicate across overlapping snapshot windows)"
               }
             }' >> "$RVF"
