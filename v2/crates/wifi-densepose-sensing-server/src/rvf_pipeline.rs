@@ -22,6 +22,12 @@ pub const SEG_WASM: u8 = 0x10;
 /// Embedded UI dashboard assets.
 pub const SEG_DASHBOARD: u8 = 0x11;
 
+/// Caps a capacity read from untrusted bytes by what the rest of `data` could hold, so a
+/// corrupt count can't make a tiny buffer reserve gigabytes up front.
+fn bounded_capacity(count: usize, data: &[u8], off: usize, min_item_bytes: usize) -> usize {
+    count.min(data.len().saturating_sub(off) / min_item_bytes)
+}
+
 // ── HnswIndex ───────────────────────────────────────────────────────────────
 
 /// A single node in an HNSW layer.
@@ -115,19 +121,19 @@ impl HnswIndex {
         let m = read_u64(&mut off)? as usize;
         let n_layers = read_u32(&mut off)? as usize;
 
-        let mut layers = Vec::with_capacity(n_layers);
+        let mut layers = Vec::with_capacity(bounded_capacity(n_layers, data, off, 4));
         for _ in 0..n_layers {
             let n_nodes = read_u32(&mut off)? as usize;
-            let mut nodes = Vec::with_capacity(n_nodes);
+            let mut nodes = Vec::with_capacity(bounded_capacity(n_nodes, data, off, 16));
             for _ in 0..n_nodes {
                 let id = read_u64(&mut off)? as usize;
                 let n_neigh = read_u32(&mut off)? as usize;
-                let mut neighbors = Vec::with_capacity(n_neigh);
+                let mut neighbors = Vec::with_capacity(bounded_capacity(n_neigh, data, off, 8));
                 for _ in 0..n_neigh {
                     neighbors.push(read_u64(&mut off)? as usize);
                 }
                 let vec_len = read_u32(&mut off)? as usize;
-                let mut vector = Vec::with_capacity(vec_len);
+                let mut vector = Vec::with_capacity(bounded_capacity(vec_len, data, off, 4));
                 for _ in 0..vec_len {
                     vector.push(read_f32(&mut off)?);
                 }
@@ -206,15 +212,15 @@ impl OverlayGraph {
         let body_graph = Self::read_adj(data, &mut off)?;
 
         let n_part = Self::read_u32(data, &mut off)? as usize;
-        let mut mincut_partitions = Vec::with_capacity(n_part);
+        let mut mincut_partitions = Vec::with_capacity(bounded_capacity(n_part, data, off, 8));
         for _ in 0..n_part {
             let ns = Self::read_u32(data, &mut off)? as usize;
-            let mut sensitive = Vec::with_capacity(ns);
+            let mut sensitive = Vec::with_capacity(bounded_capacity(ns, data, off, 8));
             for _ in 0..ns {
                 sensitive.push(Self::read_u64(data, &mut off)? as usize);
             }
             let ni = Self::read_u32(data, &mut off)? as usize;
-            let mut insensitive = Vec::with_capacity(ni);
+            let mut insensitive = Vec::with_capacity(bounded_capacity(ni, data, off, 8));
             for _ in 0..ni {
                 insensitive.push(Self::read_u64(data, &mut off)? as usize);
             }
@@ -247,7 +253,7 @@ impl OverlayGraph {
     fn read_adj(data: &[u8], off: &mut usize) -> Result<AdjacencyList, String> {
         let n_nodes = Self::read_u32(data, off)? as usize;
         let n_edges = Self::read_u32(data, off)? as usize;
-        let mut edges = Vec::with_capacity(n_edges);
+        let mut edges = Vec::with_capacity(bounded_capacity(n_edges, data, *off, 20));
         for _ in 0..n_edges {
             let s = Self::read_u64(data, off)? as usize;
             let d = Self::read_u64(data, off)? as usize;
@@ -1079,5 +1085,20 @@ mod tests {
             crypto.unwrap().is_empty(),
             "crypto segment should be empty placeholder"
         );
+    }
+
+    #[test]
+    fn hnsw_from_bytes_rejects_huge_layer_count() {
+        // A 28-byte header claiming u32::MAX layers used to reserve ~100 GB and abort.
+        let mut data = vec![0u8; 24];
+        data.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(HnswIndex::from_bytes(&data).is_err());
+    }
+
+    #[test]
+    fn overlay_from_bytes_rejects_huge_edge_count() {
+        let mut data = 0u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(OverlayGraph::from_bytes(&data).is_err());
     }
 }
