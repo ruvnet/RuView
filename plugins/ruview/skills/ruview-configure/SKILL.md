@@ -24,7 +24,7 @@ Switch: `cp firmware/esp32-csi-node/sdkconfig.defaults.<variant> firmware/esp32-
 
 ```bash
 python firmware/esp32-csi-node/provision.py --port COM8 \
-  --ssid "WiFi" --password "secret" \
+  --ssid "WiFi" --password-file ~/.wifi-pass \     # owner-only file; see ruview-hardware-setup
   --target-ip 192.168.1.20 --target-port 5005 \   # aggregator UDP sink (port default 5005)
   --node-id 1 \                                   # 0-255
   --channel 6 --filter-mac AA:BB:CC:DD:EE:FF       # ADR-060: pin channel + filter transmitter
@@ -32,7 +32,7 @@ python firmware/esp32-csi-node/provision.py --port COM8 \
 
 | Flag group | Flags | Notes |
 |------------|-------|-------|
-| WiFi / sink | `--ssid` `--password` `--target-ip` `--target-port` (5005) `--node-id` | `--node-id` 0-255 |
+| WiFi / sink | `--ssid` `--password-file` `--target-ip` `--target-port` (5005) `--node-id` | `--node-id` 0-255. Keep the password off the command line: `--password` lands in shell history and process listings; with neither password flag, a terminal run asks for it without echoing |
 | TDM mesh | `--tdm-slot` `--tdm-total` | 0-based slot index + total node count — this is how multi-node mesh is slotted |
 | Edge processing | `--edge-tier {0,1,2}` | 0=off, 1=stats, 2=vitals (ADR-041) |
 | Detection thresholds | `--pres-thresh` (50) `--fall-thresh` (15000 → 15.0 rad/s²) | raise `--fall-thresh` to cut false falls in high-traffic areas (issue #263) |

@@ -74,12 +74,18 @@ python -m esptool --chip esp32s3 --port COM8 --baud 460800 \
 Runs directly — no ESP-IDF env needed:
 
 ```bash
+# The user runs this once, in their own terminal: it asks for the WiFi
+# password without echoing it and writes an owner-only file.
+( umask 077; printf 'WiFi password: '; read -rs pw; echo; printf '%s\n' "$pw" > ~/.wifi-pass )
+
 python firmware/esp32-csi-node/provision.py --port COM8 \
-  --ssid "YourWiFi" --password "secret" --target-ip 192.168.1.20 --target-port 5005 --node-id 1
+  --ssid "YourWiFi" --password-file ~/.wifi-pass --target-ip 192.168.1.20 --target-port 5005 --node-id 1
 
 # Optional ADR-060 overrides:
 python firmware/esp32-csi-node/provision.py --port COM8 --channel 6 --filter-mac AA:BB:CC:DD:EE:FF
 ```
+
+Never ask for the WiFi password in chat or pass it with `--password`: command-line arguments end up in shell history, process listings, terminal logs and agent transcripts (#2747). Ask the user to create the file as above, or to run `provision.py` in their own terminal without `--password` or `--password-file`, where it asks for the password without echoing it. `provision.py` refuses a `--password-file` that group or others can read.
 
 `--help` lists the full flag set (TDM mesh slotting, edge tier, detection thresholds, vitals window, hop channels, Cognitum Seed, swarm intervals) — see the `ruview-configure` skill for the table. **Gotcha (issue #391):** flashing replaces the *entire* `csi_cfg` NVS namespace — any key not on the CLI is erased; pass the full set you want. On Windows, `provision.py --help` needs `PYTHONUTF8=1` to print (non-ASCII in the help text).
 

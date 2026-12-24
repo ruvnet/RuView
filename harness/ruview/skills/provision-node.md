@@ -41,12 +41,18 @@ flow; Git Bash/MSYS is unsupported, so strip `MSYSTEM*` env vars).
 
 ```
 python firmware/esp32-csi-node/provision.py --port <PORT> \
-  --ssid "<SSID>" --password "<secret>" --target-ip <server-ip> --target-port 5005
+  --ssid "<SSID>" --password-file ~/.wifi-pass --target-ip <server-ip> --target-port 5005
 # optional ADR-060 overrides:
 python firmware/esp32-csi-node/provision.py --port <PORT> --channel 6 --filter-mac AA:BB:CC:DD:EE:FF
 ```
 
-Never echo or commit the WiFi password.
+Never echo or commit the WiFi password, and never ask for it in chat or pass it with `--password`: command-line arguments end up in shell history, process listings and agent transcripts. The user creates the owner-only file once, in their own terminal (it asks without echoing):
+
+```
+( umask 077; printf 'WiFi password: '; read -rs pw; echo; printf '%s\n' "$pw" > ~/.wifi-pass )
+```
+
+or runs `provision.py` themselves without a password flag and types the password at its hidden prompt. `provision.py` refuses a `--password-file` that group or others can read.
 
 ## 4. Confirm CSI is flowing
 
