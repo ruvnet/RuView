@@ -68,11 +68,22 @@ Options:
   process.exit(args.help ? 0 : 1);
 }
 
-const WINDOW_FRAMES     = parseInt(args['window-frames'], 10);
-const WINDOW_MS         = parseInt(args['window-ms'], 10);
-const MIN_CAMERA_FRAMES = parseInt(args['min-camera-frames'], 10);
-const MIN_CONFIDENCE    = parseFloat(args['min-confidence']);
-const CLOCK_OFFSET_MS   = parseFloat(args['clock-offset-ms']);
+function numericOption(name, accepts, requirement) {
+  const raw = args[name];
+  const value = raw.trim() === '' ? NaN : Number(raw);
+  if (!Number.isFinite(value) || !accepts(value)) {
+    console.error(`ERROR: --${name} must be ${requirement}; received ${JSON.stringify(raw)}.`);
+    process.exit(2);
+  }
+  return value;
+}
+
+const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
+const WINDOW_FRAMES = numericOption('window-frames', positiveInteger, 'a positive integer');
+const WINDOW_MS = numericOption('window-ms', value => value >= 0, 'a finite nonnegative number');
+const MIN_CAMERA_FRAMES = numericOption('min-camera-frames', positiveInteger, 'a positive integer');
+const MIN_CONFIDENCE = numericOption('min-confidence', value => value >= 0 && value <= 1, 'a finite number from 0 to 1');
+const CLOCK_OFFSET_MS = numericOption('clock-offset-ms', () => true, 'a finite number');
 const NUM_KEYPOINTS     = 17; // COCO 17-keypoint format
 
 // ---------------------------------------------------------------------------
@@ -184,7 +195,9 @@ function loadGroundTruth(filePath) {
   const raw = loadJsonl(filePath);
   const frames = [];
   for (const r of raw) {
-    if (r.ts_ns == null || !r.keypoints) continue;
+    // Skip non-detection frames (empty keypoints []) — they must not dilute window
+    // confidence; confidence stats are over actual detections only (#1007 Bug 2).
+    if (r.ts_ns == null || !r.keypoints || r.keypoints.length === 0) continue;
     frames.push({
       tsMs: cameraTsToMs(r.ts_ns),
       keypoints: r.keypoints,
@@ -266,7 +279,29 @@ function loadCsi(filePath) {
   // Sort by timestamp
   rawCsi.sort((a, b) => a.tsMs - b.tsMs);
   features.sort((a, b) => a.tsMs - b.tsMs);
-  return { rawCsi, features };
+
+  // Bug 3 (#1007): keep only frames at the session's MODAL subcarrier count so windows
+  // are homogeneous; never silently zero-pad/truncate the off-format frames the ESP32
+  // emits (HT20/HT40/fragments). extractCsiMatrix then sees uniform-width frames.
+  return { rawCsi: filterToModalSubcarriers(rawCsi), features };
+}
+
+/**
+ * Keep only frames whose subcarrier count equals the session's modal (most common)
+ * count. Off-format frames are dropped (logged), not padded — prevents the silent
+ * zero-padding that corrupted windows in #1007.
+ */
+function filterToModalSubcarriers(frames) {
+  if (frames.length === 0) return frames;
+  const counts = new Map();
+  for (const f of frames) counts.set(f.subcarriers, (counts.get(f.subcarriers) || 0) + 1);
+  let modal = frames[0].subcarriers, best = 0;
+  for (const [sc, n] of counts) if (n > best) { best = n; modal = sc; }
+  const kept = frames.filter((f) => f.subcarriers === modal);
+  if (kept.length !== frames.length) {
+    console.error(`[align] #1007: kept ${kept.length}/${frames.length} CSI frames at modal subcarrier count ${modal} (dropped ${frames.length - kept.length} off-format; no silent padding)`);
+  }
+  return kept;
 }
 
 // ---------------------------------------------------------------------------
@@ -343,7 +378,8 @@ function averageKeypoints(cameraFrames) {
 
 /**
  * Extract CSI amplitude matrix from raw_csi window.
- * Returns { data: flat Float32Array, shape: [subcarriers, windowFrames] }.
+ * Fill is frame-major (matrix[f*nSc + s]), so shape is [windowFrames, subcarriers]
+ * (#1007 Bug 4 — was mislabeled [subcarriers, windowFrames], transposing consumers).
  */
 function extractCsiMatrix(window) {
   const nFrames = window.length;
@@ -363,12 +399,13 @@ function extractCsiMatrix(window) {
     }
   }
 
-  return { data: Array.from(matrix), shape: [nSc, nFrames] };
+  return { data: Array.from(matrix), shape: [nFrames, nSc] };
 }
 
 /**
  * Extract feature matrix from feature-type window.
- * Returns { data: flat array, shape: [featureDim, windowFrames] }.
+ * Fill is frame-major (matrix[f*dim + d]), so shape is [windowFrames, featureDim]
+ * (#1007 Bug 4 — was mislabeled [featureDim, windowFrames]).
  */
 function extractFeatureMatrix(window) {
   const nFrames = window.length;
@@ -382,7 +419,7 @@ function extractFeatureMatrix(window) {
     }
   }
 
-  return { data: Array.from(matrix), shape: [dim, nFrames] };
+  return { data: Array.from(matrix), shape: [nFrames, dim] };
 }
 
 // ---------------------------------------------------------------------------

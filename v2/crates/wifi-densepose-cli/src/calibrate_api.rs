@@ -39,7 +39,8 @@ use tokio::sync::{mpsc, oneshot, RwLock};
 use tower_http::cors::CorsLayer;
 use wifi_densepose_calibration::extract::{AnchorFeature, Features};
 use wifi_densepose_calibration::{
-    AnchorLabel, AnchorQualityGate, AnchorRecorder, MixtureOfSpecialists, SpecialistBank,
+    AnchorLabel, AnchorQualityGate, AnchorRecorder, MixtureOfSpecialists, NodeGeometry,
+    SpecialistBank,
 };
 use wifi_densepose_core::types::CsiFrame;
 use wifi_densepose_signal::{BaselineCalibration, CalibrationRecorder};
@@ -207,6 +208,9 @@ struct RoomEnroll {
     baseline_id: String,
     fs_hz: f32,
     anchors: Vec<AnchorFeature>,
+    /// Transceiver geometry recorded via `POST /enroll/geometry` (ADR-152
+    /// §2.1.1); latest recording wins. Snapshotted into the bank at train time.
+    geometry: Vec<NodeGeometry>,
 }
 
 /// Result of capturing one anchor (`POST /enroll/anchor`).
@@ -299,6 +303,7 @@ fn build_router(state: ApiState) -> Router {
         .route("/api/v1/room/state", get(room_state))
         .route("/api/v1/room/train", post(train_room))
         .route("/api/v1/enroll/anchor", post(enroll_anchor))
+        .route("/api/v1/enroll/geometry", post(enroll_geometry))
         .route("/api/v1/enroll/status", get(enroll_status))
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -531,7 +536,7 @@ async fn ingest_loop(
                 if let Some(sess) = active.as_ref() {
                     if Instant::now() >= sess.deadline {
                         let frames = sess.recorder.frames_recorded() as usize;
-                        if frames >= 10 {
+                        if frames >= sess.target_frames {
                             if let Some(done) = active.take() {
                                 let _ = finalize(done, &output_dir, &status).await;
                             }
@@ -539,8 +544,9 @@ async fn ingest_loop(
                             // not enough frames — abort honestly rather than emit a bad baseline
                             done.motion_flagged = false;
                             let note = format!(
-                                "aborted: only {frames} frames in the time window (need >=10) — \
+                                "aborted: only {frames} frames in the time window (need >= {}) — \
                                  is the ESP32 streaming to udp:{}? ",
+                                done.target_frames,
                                 status.read().await.udp_port
                             );
                             let snap = session_snapshot(&done, "aborted", Some(note.clone()));
@@ -610,19 +616,34 @@ async fn finalize(
         status.write().await.session = Some(snap);
     }
 
-    let baseline: BaselineCalibration = sess
-        .recorder
-        .finalize()
-        .map_err(|e| format!("finalize failed: {e}"))?;
+    // `CalibrationRecorder::finalize` consumes the recorder, so retain a
+    // terminal snapshot before attempting the fallible operation.
+    let mut aborted_snapshot = session_snapshot(&sess, "aborted", None);
+    let baseline: BaselineCalibration = match sess.recorder.finalize() {
+        Ok(baseline) => baseline,
+        Err(e) => {
+            let message = format!("finalize failed: {e}");
+            let note = format!("aborted: {message}");
+            aborted_snapshot.note = Some(note.clone());
+            status.write().await.session = Some(aborted_snapshot);
+            eprintln!("[calibrate-serve] {note}");
+            return Err(message);
+        }
+    };
 
     let (amp_mean_avg, amp_var_avg, disp_avg) = baseline_averages(&baseline);
     let uuid = baseline.calibration_uuid().to_string();
     let path = format!("{output_dir}/{room_id}-{uuid}.bin");
     let bytes = baseline.to_bytes();
     // Async write — never block the ingest task's UDP/command path.
-    tokio::fs::write(&path, &bytes)
-        .await
-        .map_err(|e| format!("cannot write {path}: {e}"))?;
+    if let Err(error) = tokio::fs::write(&path, &bytes).await {
+        let message = format!("cannot write {path}: {error}");
+        let note = format!("aborted: {message}");
+        aborted_snapshot.note = Some(note.clone());
+        status.write().await.session = Some(aborted_snapshot);
+        eprintln!("[calibrate-serve] {note}");
+        return Err(message);
+    }
 
     let summary = ResultSummary {
         calibration_id: uuid,
@@ -670,8 +691,9 @@ async fn descriptor() -> impl IntoResponse {
             "GET  /api/v1/calibration/result": "last finalized baseline summary",
             "GET  /api/v1/calibration/baselines": "list persisted baseline files",
             "GET  /api/v1/room/state?bank=<name>": "live mixture-of-specialists RoomState over the CSI window",
-            "POST /api/v1/room/train": "{ room_id, baseline_id, anchors[]? } → train + persist a specialist bank (anchors[] optional if enrolled in-server)",
+            "POST /api/v1/room/train": "{ room_id, baseline_id, anchors[]?, geometry[]? } → train + persist a specialist bank (anchors[]/geometry[] optional if enrolled in-server)",
             "POST /api/v1/enroll/anchor": "{ room_id, baseline, label, duration_s? } → capture one guided anchor (blocks for the capture)",
+            "POST /api/v1/enroll/geometry": "{ room_id, geometry: [NodeGeometry…] } → record transceiver geometry for the room (ADR-152 §2.1.1; latest wins)",
             "GET  /api/v1/enroll/status?room=<id>": "enrollment progress (accepted anchors, next, complete)"
         }
     }))
@@ -740,11 +762,18 @@ struct TrainRequest {
     baseline_id: String,
     #[serde(default)]
     anchors: Vec<AnchorFeature>,
+    /// Optional transceiver geometry (ADR-152 §2.1.1). Falls back to the
+    /// geometry recorded in-server via `POST /enroll/geometry`; absent both,
+    /// the bank trains geometry-free (valid, but no geometry conditioning).
+    #[serde(default)]
+    geometry: Vec<NodeGeometry>,
 }
 
 /// Train a per-room specialist bank and persist it as `<output_dir>/<room_id>.json`
 /// (the name `room-state` reads back). Uses the posted `anchors` if present, else
 /// falls back to the in-server enrollment accumulated via `POST /enroll/anchor`.
+/// The enrollment's transceiver-geometry snapshot (posted `geometry` or the
+/// `POST /enroll/geometry` record) is threaded into the bank (ADR-152 §2.1.1).
 async fn train_room(State(st): State<ApiState>, Json(req): Json<TrainRequest>) -> impl IntoResponse {
     let (anchors, baseline_id) = if !req.anchors.is_empty() {
         (req.anchors.clone(), req.baseline_id.clone())
@@ -756,10 +785,24 @@ async fn train_room(State(st): State<ApiState>, Json(req): Json<TrainRequest>) -
             }
         }
     };
+    let geometry = if !req.geometry.is_empty() {
+        req.geometry.clone()
+    } else {
+        st.enroll.read().await.get(&req.room_id).map(|re| re.geometry.clone()).unwrap_or_default()
+    };
     let at = (unix_ms() / 1000) as i64;
     let bank = match SpecialistBank::train(&req.room_id, &baseline_id, &anchors, at) {
         Ok(b) => b,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": format!("training failed: {e}")}))).into_response(),
+    };
+    let bank = if geometry.is_empty() {
+        eprintln!(
+            "[calibrate-serve] no transceiver geometry recorded for room '{}' — bank will not support geometry conditioning (ADR-152 §2.1.2)",
+            req.room_id
+        );
+        bank
+    } else {
+        bank.with_geometry(geometry)
     };
     let name = sanitize_room_id(&req.room_id);
     let dir = { st.status.read().await.output_dir.clone() };
@@ -777,8 +820,35 @@ async fn train_room(State(st): State<ApiState>, Json(req): Json<TrainRequest>) -
         "bank": name,                  // pass as ?bank=<name> to /room/state
         "anchor_count": bank.anchor_count,
         "specialists": kinds,
+        "geometry_nodes": bank.geometry.len(),
         "path": path,
     }))).into_response()
+}
+
+/// Body for `POST /api/v1/enroll/geometry`.
+#[derive(Deserialize)]
+struct EnrollGeometryBody {
+    room_id: String,
+    /// Per-node transceiver geometry records (ADR-152 §2.1.1).
+    geometry: Vec<NodeGeometry>,
+}
+
+/// Record the room's transceiver geometry (ADR-152 §2.1.1) into the in-server
+/// enrollment; the next `POST /room/train` snapshots it into the bank. A later
+/// POST supersedes an earlier one (latest wins), mirroring
+/// `EnrollmentSession::record_geometry`.
+async fn enroll_geometry(State(st): State<ApiState>, Json(b): Json<EnrollGeometryBody>) -> impl IntoResponse {
+    if b.geometry.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"geometry must be a non-empty array of NodeGeometry records"}))).into_response();
+    }
+    let nodes = b.geometry.len();
+    {
+        let mut map = st.enroll.write().await;
+        let re = map.entry(b.room_id.clone()).or_insert_with(RoomEnroll::default);
+        re.geometry = b.geometry;
+    }
+    eprintln!("[calibrate-serve] enroll geometry room={} nodes={nodes}", b.room_id);
+    (StatusCode::OK, Json(serde_json::json!({"room_id": b.room_id, "geometry_nodes": nodes}))).into_response()
 }
 
 /// Body for `POST /api/v1/enroll/anchor`.
@@ -1001,6 +1071,97 @@ mod tests {
         assert_eq!(a.udp_port, 5005);
     }
 
+    #[tokio::test]
+    async fn finalize_insufficient_frames_marks_session_aborted() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = Arc::new(RwLock::new(SharedStatus::default()));
+        let sess = ActiveSession {
+            recorder: CalibrationRecorder::new(tier_config("ht20")),
+            room_id: "test".into(),
+            tier: "ht20".into(),
+            started: Instant::now(),
+            deadline: Instant::now(),
+            target_frames: 1,
+            z_median: 0.0,
+            z_max: 0.0,
+            motion_flagged: false,
+        };
+
+        let err = finalize(sess, dir.path().to_str().unwrap(), &status)
+            .await
+            .expect_err("an empty recorder cannot finalize");
+        assert!(err.contains("finalize failed"));
+
+        let guard = status.read().await;
+        let session = guard.session.as_ref().expect("terminal session status");
+        assert_eq!(session.state, "aborted");
+        assert!(session.note.as_deref().unwrap_or_default().contains("finalize failed"));
+    }
+
+    fn complete_test_session() -> ActiveSession {
+        let mut config = tier_config("ht20");
+        config.min_frames = 2;
+        let mut recorder = CalibrationRecorder::new(config);
+        let mut packet = vec![0u8; 20 + 64 * 2];
+        packet[..4].copy_from_slice(&0xC511_0001u32.to_le_bytes());
+        packet[4] = 1;
+        packet[5] = 1;
+        packet[6..8].copy_from_slice(&64u16.to_le_bytes());
+        packet[8..12].copy_from_slice(&2437u32.to_le_bytes());
+        packet[20..].fill(3);
+        let frame = parse_csi_packet(&packet, "ht20").unwrap();
+        recorder.record(&frame).unwrap();
+        recorder.record(&frame).unwrap();
+        ActiveSession {
+            recorder,
+            room_id: "test".into(),
+            tier: "ht20".into(),
+            started: Instant::now(),
+            deadline: Instant::now(),
+            target_frames: 2,
+            z_median: 0.0,
+            z_max: 0.0,
+            motion_flagged: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn finalize_write_failure_marks_session_aborted_without_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("not-a-directory");
+        std::fs::write(&blocked, b"owned test fixture").unwrap();
+        let status = Arc::new(RwLock::new(SharedStatus::default()));
+        let error = finalize(complete_test_session(), blocked.to_str().unwrap(), &status)
+            .await
+            .expect_err("a regular file cannot hold the baseline");
+        assert!(error.starts_with("cannot write "));
+        let guard = status.read().await;
+        let session = guard.session.as_ref().unwrap();
+        assert_eq!(session.state, "aborted");
+        assert!(session.note.as_deref().unwrap().contains("cannot write "));
+        assert!(guard.last_result.is_none());
+        assert_eq!(std::fs::read(blocked).unwrap(), b"owned test fixture");
+    }
+
+    #[tokio::test]
+    async fn finalize_success_publishes_a_readable_baseline_and_complete_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = Arc::new(RwLock::new(SharedStatus::default()));
+        let summary = finalize(complete_test_session(), dir.path().to_str().unwrap(), &status)
+            .await
+            .unwrap();
+        let bytes = std::fs::read(&summary.output_path).unwrap();
+        let baseline = BaselineCalibration::from_bytes(&bytes).unwrap();
+        assert_eq!(baseline.frame_count, 2);
+        assert_eq!(summary.saved_bytes, bytes.len());
+        let guard = status.read().await;
+        let session = guard.session.as_ref().unwrap();
+        assert_eq!(session.state, "complete");
+        assert_eq!(session.progress, 1.0);
+        assert!(session.note.is_none());
+        assert_eq!(guard.last_result.as_ref().unwrap().calibration_id, summary.calibration_id);
+    }
+
     #[test]
     fn sanitize_blocks_path_traversal() {
         assert_eq!(sanitize_room_id("../../etc/passwd"), "etcpasswd");
@@ -1082,6 +1243,59 @@ mod tests {
         // Train with no anchors and nothing enrolled → 400.
         assert_eq!(
             req(app, "POST", "/api/v1/room/train", Some(r#"{"room_id":"none","baseline_id":"b","anchors":[]}"#)).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    /// ADR-152 §2.1.1: geometry threads into the trained bank through both API
+    /// paths — inline in the train request, or recorded via /enroll/geometry —
+    /// and a geometry-free train still produces a valid (unconditioned) bank.
+    #[tokio::test]
+    async fn train_threads_geometry_into_bank() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = build_router(test_state(dir.path().to_str().unwrap()));
+        let anchors = r#"[
+            {"room_id":"g","label":"empty","features":{"mean":1.0,"variance":1.0,"motion":0.1,"breathing_score":0.0,"breathing_hz":0.0,"heart_score":0.0,"heart_hz":0.0}},
+            {"room_id":"g","label":"stand_still","features":{"mean":1.0,"variance":10.0,"motion":0.2,"breathing_score":0.0,"breathing_hz":0.0,"heart_score":0.0,"heart_hz":0.0}}
+        ]"#;
+        let load_bank = |name: &str| {
+            let raw = std::fs::read_to_string(dir.path().join(format!("{name}.json"))).unwrap();
+            SpecialistBank::from_json(&raw).unwrap()
+        };
+
+        // (1) geometry inline in the train request.
+        let body = format!(
+            r#"{{"room_id":"g1","baseline_id":"b","anchors":{anchors},
+                "geometry":[{{"node_id":1,"position":{{"x_m":0.0,"y_m":0.0,"z_m":1.0}},"method":"tape-measure"}},{{"node_id":2}}]}}"#
+        );
+        assert_eq!(req(app.clone(), "POST", "/api/v1/room/train", Some(&body)).await, StatusCode::OK);
+        let bank = load_bank("g1");
+        assert_eq!(bank.geometry.len(), 2);
+        assert_eq!(bank.geometry[0].method, "tape-measure");
+        assert_eq!(bank.geometry[1].node_id, 2);
+
+        // (2) geometry recorded via /enroll/geometry; train body omits it.
+        assert_eq!(
+            req(app.clone(), "POST", "/api/v1/enroll/geometry",
+                Some(r#"{"room_id":"g2","geometry":[{"node_id":7,"method":"floor-plan"}]}"#)).await,
+            StatusCode::OK
+        );
+        let body2 = format!(r#"{{"room_id":"g2","baseline_id":"b","anchors":{anchors}}}"#);
+        assert_eq!(req(app.clone(), "POST", "/api/v1/room/train", Some(&body2)).await, StatusCode::OK);
+        let bank2 = load_bank("g2");
+        assert_eq!(bank2.geometry.len(), 1);
+        assert_eq!(bank2.geometry[0].node_id, 7);
+
+        // (3) no geometry anywhere → valid geometry-free bank (note logged).
+        let body3 = format!(r#"{{"room_id":"g3","baseline_id":"b","anchors":{anchors}}}"#);
+        assert_eq!(req(app.clone(), "POST", "/api/v1/room/train", Some(&body3)).await, StatusCode::OK);
+        let bank3 = load_bank("g3");
+        assert!(bank3.geometry.is_empty());
+        assert!(bank3.presence.is_some(), "bank still trains without geometry");
+
+        // (4) empty geometry array is rejected.
+        assert_eq!(
+            req(app, "POST", "/api/v1/enroll/geometry", Some(r#"{"room_id":"g4","geometry":[]}"#)).await,
             StatusCode::BAD_REQUEST
         );
     }

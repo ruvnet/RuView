@@ -1,6 +1,6 @@
 [package]
 name = "wifi-densepose-signal"
-version = "0.3.2"  # ADR-137/138/142/143: fuse_scored_calibrated, ArrayCoordinator, evolution, rf_slam, calibration apply
+version = "0.3.6"
 edition.workspace = true
 description = "WiFi CSI signal processing for DensePose estimation"
 license.workspace = true
@@ -29,7 +29,7 @@ chrono = { version = "0.4", features = ["serde"] }
 
 # Signal processing
 ndarray = { workspace = true }
-ndarray-linalg = { workspace = true, optional = true }
+# ndarray-linalg (optional, `eigenvalue` feature) is declared per target below.
 rustfft.workspace = true
 num-complex.workspace = true
 num-traits.workspace = true
@@ -66,6 +66,17 @@ harness = false
 name = "aether_prefilter_bench"
 harness = false
 
+## ADR-154: FFT-planner caching (PSD) + DTW Sakoe-Chiba band perf benches.
+[[bench]]
+name = "features_bench"
+harness = false
+
+## ADR-154 Milestone-2: P2 "bench-first" perf items (§7.4 #5/#6/#7/#8/#20).
+## #8 (field_model eigendecompose) is measured only under the eigenvalue feature.
+[[bench]]
+name = "dsp_perf_bench"
+harness = false
+
 ## ADR-134: CIR estimator throughput benchmarks
 [[bench]]
 name = "cir_bench"
@@ -92,3 +103,14 @@ harness = false
 [[bin]]
 name = "calibration_proof_runner"
 path = "src/bin/calibration_proof_runner.rs"
+
+# BLAS backend for the optional `eigenvalue` feature (PR #825).
+# openblas-src does not support its bundled/static build on Windows
+# ("Non-vcpkg builds are not supported on Windows"), so Windows links the
+# system/vcpkg OpenBLAS instead. Other targets keep the static build.
+# Both stay `optional`: `--no-default-features` still drops BLAS entirely.
+[target.'cfg(windows)'.dependencies]
+ndarray-linalg = { version = "0.18", optional = true, features = ["openblas-system"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ndarray-linalg = { version = "0.18", optional = true, features = ["openblas-static"] }

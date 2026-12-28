@@ -26,6 +26,8 @@
  */
 
 #include "mmwave_sensor.h"
+#include "mmwave_detect.h"
+#include "mmwave_pins.h"
 
 #include <string.h>
 #include <math.h>
@@ -387,14 +389,26 @@ static mmwave_type_t probe_at_baud(uint32_t baud)
         if (len <= 0) continue;
 
         for (int i = 0; i < len; i++) {
-            /* MR60BHA2: SOF = 0x01, followed by valid-looking frame_id bytes */
-            if (buf[i] == MR60_SOF && baud == MMWAVE_MR60_BAUD) {
-                mr60_sof_seen++;
+            /* MR60BHA2: require a validated header and a sensor-specific type.
+             * Do not accept every 0x0Axx type: LD6002B/LD6004 share this frame
+             * layout but use 0x0A14 for work-mode, 0x0A13 for low-power, and
+             * 0x0A04 for target data (#2136). A floating UART can also contain
+             * 0x01 noise, which caused false detection before (#1107). */
+            if (buf[i] == MR60_SOF && baud == MMWAVE_MR60_BAUD && i + 7 < len) {
+                const uint8_t *h = &buf[i];
+                if (mr60_calc_checksum(h, 7) == h[7]) {
+                    uint16_t type = ((uint16_t)h[5] << 8) | h[6];
+                    if (mmwave_mr60_identifying_type(type)) {
+                        mr60_sof_seen++;
+                    }
+                }
             }
-            /* LD2410: 4-byte header 0xF4F3F2F1 */
-            if (i + 3 < len && buf[i] == 0xF4 && buf[i+1] == 0xF3
-                && buf[i+2] == 0xF2 && buf[i+3] == 0xF1
-                && baud == MMWAVE_LD2410_BAUD) {
+            /* LD2410: require a *full validated* report frame, not just the
+             * 4-byte head. A floating UART1 at 256000 baud can emit the head
+             * pattern 0xF4F3F2F1 from line noise (#1135 bug #2). The shared
+             * predicate (host-unit-tested in mmwave_detect.h) demands a sane
+             * intra-frame length AND the matching tail 0xF8F7F6F5. */
+            if (baud == MMWAVE_LD2410_BAUD && mmwave_ld2410_valid_at(buf, i, len)) {
                 ld2410_header_seen++;
             }
         }
@@ -403,9 +417,8 @@ static mmwave_type_t probe_at_baud(uint32_t baud)
         if (ld2410_header_seen >= 2) return MMWAVE_TYPE_LD2410;
     }
 
-    if (mr60_sof_seen > 0) return MMWAVE_TYPE_MR60BHA2;
-    if (ld2410_header_seen > 0) return MMWAVE_TYPE_LD2410;
-
+    /* No weak single-hit fallback: line noise can produce a stray match, so a real
+     * sensor must clear the ≥3 (MR60) / ≥2 (LD2410) validated-frame thresholds. */
     return MMWAVE_TYPE_NONE;
 }
 
@@ -492,8 +505,49 @@ esp_err_t mmwave_sensor_init(int uart_tx_pin, int uart_rx_pin)
     return ESP_OK;
 
 #else
+    /* Default probe pins must never collide with the UART0 console. On the
+     * ESP32-C6 the console is TX=GPIO16 / RX=GPIO17, so the legacy 17/18 pair
+     * routed UART1 TX onto the console RX line and silently killed serial
+     * input (USB onboarding, monitor commands) even when no sensor was found,
+     * because uart_driver_delete() does not undo the GPIO matrix routing. */
+#if defined(CONFIG_IDF_TARGET_ESP32C5)
+    if (uart_tx_pin < 0 || uart_rx_pin < 0) {
+        s_running = false;
+        ESP_LOGI(TAG, "C5 mmWave probe disabled: explicit board-safe pins required");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+    if (uart_tx_pin < 0) uart_tx_pin = 4;
+    if (uart_rx_pin < 0) uart_rx_pin = 5;
+#else
     if (uart_tx_pin < 0) uart_tx_pin = 17;
     if (uart_rx_pin < 0) uart_rx_pin = 18;
+#endif
+#if defined(CONFIG_ESP_CONSOLE_UART_CUSTOM)
+    const int console_tx = CONFIG_ESP_CONSOLE_UART_TX_GPIO;
+    const int console_rx = CONFIG_ESP_CONSOLE_UART_RX_GPIO;
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+    const int console_tx = 16, console_rx = 17;   /* U0TXD / U0RXD IOMUX pins */
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+    const int console_tx = 43, console_rx = 44;
+#elif defined(CONFIG_IDF_TARGET_ESP32C5)
+    const int console_tx = 11, console_rx = 12;
+#else
+    const int console_tx = 1, console_rx = 3;
+#endif
+#if defined(CONFIG_IDF_TARGET_ESP32C5)
+    if (!ruview_c5_mmwave_pins_safe(uart_tx_pin, uart_rx_pin, console_tx, console_rx)) {
+        s_running = false;
+        ESP_LOGW(TAG, "C5 mmWave pins overlap memory/console or are invalid; skipping probe");
+        return ESP_ERR_INVALID_ARG;
+    }
+#endif
+    if (uart_tx_pin == console_tx || uart_tx_pin == console_rx ||
+        uart_rx_pin == console_tx || uart_rx_pin == console_rx) {
+        ESP_LOGW(TAG, "mmWave probe pins (TX=%d, RX=%d) overlap the console UART (TX=%d, RX=%d); skipping probe",
+                 uart_tx_pin, uart_rx_pin, console_tx, console_rx);
+        return ESP_ERR_INVALID_ARG;
+    }
 
     /* Install UART driver at MR60 baud (will be changed during probe). */
     uart_config_t uart_config = {

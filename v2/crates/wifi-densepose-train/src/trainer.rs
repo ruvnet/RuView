@@ -286,7 +286,12 @@ impl Trainer {
                     best_epoch = epoch;
                     patience_counter = 0;
 
-                    let ckpt_name = format!("best_epoch{epoch:04}_pck{val_pck:.4}.pt");
+                    // .safetensors, not .pt: VarStore dispatches the format on
+                    // the extension, and this torch build's .pt
+                    // _save_parameters/_load_parameters roundtrip is broken on
+                    // Windows (torch 2.11 GenericDict internal assert — see
+                    // wiflow_std/model.rs save_and_load_roundtrip).
+                    let ckpt_name = format!("best_epoch{epoch:04}_pck{val_pck:.4}.safetensors");
                     let ckpt_path = self.config.checkpoint_dir.join(&ckpt_name);
 
                     match self.model.save(&ckpt_path) {
@@ -339,8 +344,8 @@ impl Trainer {
             }
         }
 
-        // Save final model regardless.
-        let final_ckpt = self.config.checkpoint_dir.join("final.pt");
+        // Save final model regardless (.safetensors — see checkpoint note above).
+        let final_ckpt = self.config.checkpoint_dir.join("final.safetensors");
         if let Err(e) = self.model.save(&final_ckpt) {
             warn!("Failed to save final model: {e}");
         }
@@ -359,11 +364,43 @@ impl Trainer {
     /// Runs inference (no gradient) over the full dataset using the configured
     /// batch size.
     pub fn evaluate(&self, dataset: &dyn CsiDataset) -> Result<MetricsResult, TrainError> {
+        self.evaluate_inner(dataset, None)
+    }
+
+    /// Evaluate exactly like [`Trainer::evaluate`] (same loop, same metric),
+    /// additionally writing per-sample predicted + ground-truth keypoints as
+    /// JSONL to `dump_path`.
+    ///
+    /// Each line is `{"idx":N,"pred":[[x,y],..],"gt":[[x,y],..],"vis":[..]}`
+    /// in dataset order (evaluation never shuffles), so `idx` is the dataset
+    /// window index. Used by `train --eval-only --dump-preds`.
+    pub fn evaluate_with_dump(
+        &self,
+        dataset: &dyn CsiDataset,
+        dump_path: &Path,
+    ) -> Result<MetricsResult, TrainError> {
+        let file = std::fs::File::create(dump_path)
+            .map_err(|e| TrainError::training_step(format!("create dump file: {e}")))?;
+        let mut sink = std::io::BufWriter::new(file);
+        let result = self.evaluate_inner(dataset, Some(&mut sink))?;
+        sink.flush()
+            .map_err(|e| TrainError::training_step(format!("flush dump file: {e}")))?;
+        Ok(result)
+    }
+
+    /// Shared evaluation loop behind [`Trainer::evaluate`] and
+    /// [`Trainer::evaluate_with_dump`].
+    fn evaluate_inner(
+        &self,
+        dataset: &dyn CsiDataset,
+        mut dump: Option<&mut dyn IoWrite>,
+    ) -> Result<MetricsResult, TrainError> {
         if dataset.is_empty() {
             return Err(TrainError::EmptyDataset);
         }
 
         let mut acc = MetricsAccumulator::default_threshold();
+        let mut global_idx: usize = 0;
 
         let batches = make_batches(
             dataset,
@@ -388,6 +425,25 @@ impl Trainer {
                 let vis_np = extract_vis_ndarray(vis_batch, b);
 
                 acc.update(&pred_kp_np, &gt_kp_np, &vis_np);
+
+                if let Some(sink) = dump.as_deref_mut() {
+                    let pred_v: Vec<[f32; 2]> = pred_kp_np
+                        .rows()
+                        .into_iter()
+                        .map(|r| [r[0], r[1]])
+                        .collect();
+                    let gt_v: Vec<[f32; 2]> =
+                        gt_kp_np.rows().into_iter().map(|r| [r[0], r[1]]).collect();
+                    let line = serde_json::json!({
+                        "idx": global_idx,
+                        "pred": pred_v,
+                        "gt": gt_v,
+                        "vis": vis_np.to_vec(),
+                    });
+                    writeln!(sink, "{line}")
+                        .map_err(|e| TrainError::training_step(format!("write dump line: {e}")))?;
+                }
+                global_idx += 1;
             }
         }
 
@@ -413,7 +469,8 @@ impl Trainer {
             .load(path)
             .map_err(|e| TrainError::checkpoint(e.to_string(), path))?;
 
-        // Try to parse the epoch from the filename (e.g. "best_epoch0042_pck0.7842.pt").
+        // Try to parse the epoch from the filename, extension-agnostic
+        // (e.g. "best_epoch0042_pck0.7842.safetensors").
         let epoch = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -582,11 +639,13 @@ fn kp_to_heatmap_tensor(
     let num_kp = kp_tensor.size()[1] as usize;
 
     // Convert to ndarray for generate_target_heatmaps.
-    let kp_vec: Vec<f32> = Vec::<f64>::from(kp_tensor.to_kind(Kind::Double).flatten(0, -1))
+    let kp_vec: Vec<f32> = Vec::<f64>::try_from(kp_tensor.to_kind(Kind::Double).flatten(0, -1))
+        .expect("kp tensor to vec")
         .iter()
         .map(|&x| x as f32)
         .collect();
-    let vis_vec: Vec<f32> = Vec::<f64>::from(vis_tensor.to_kind(Kind::Double).flatten(0, -1))
+    let vis_vec: Vec<f32> = Vec::<f64>::try_from(vis_tensor.to_kind(Kind::Double).flatten(0, -1))
+        .expect("vis tensor to vec")
         .iter()
         .map(|&x| x as f32)
         .collect();
@@ -622,8 +681,8 @@ fn heatmap_to_keypoints(heatmaps: &Tensor) -> Tensor {
     let arg = flat.argmax(-1, false);
 
     // Decompose linear index into (row, col).
-    let row = (&arg / w).to_kind(Kind::Float); // [B, 17]
-    let col = (&arg % w).to_kind(Kind::Float); // [B, 17]
+    let row = arg.divide_scalar_mode(w, "floor").to_kind(Kind::Float); // [B, 17]
+    let col = arg.remainder(w).to_kind(Kind::Float); // [B, 17]
 
     // Normalize to [0, 1]
     let x = col / (w - 1) as f64;
@@ -639,7 +698,8 @@ fn heatmap_to_keypoints(heatmaps: &Tensor) -> Tensor {
 fn extract_kp_ndarray(kp_tensor: &Tensor, batch_idx: usize) -> Array2<f32> {
     let num_kp = kp_tensor.size()[1] as usize;
     let row = kp_tensor.select(0, batch_idx as i64);
-    let data: Vec<f32> = Vec::<f64>::from(row.to_kind(Kind::Double).flatten(0, -1))
+    let data: Vec<f32> = Vec::<f64>::try_from(row.to_kind(Kind::Double).flatten(0, -1))
+        .expect("kp tensor to vec")
         .iter()
         .map(|&v| v as f32)
         .collect();
@@ -652,7 +712,8 @@ fn extract_kp_ndarray(kp_tensor: &Tensor, batch_idx: usize) -> Array2<f32> {
 fn extract_vis_ndarray(vis_tensor: &Tensor, batch_idx: usize) -> Array1<f32> {
     let num_kp = vis_tensor.size()[1] as usize;
     let row = vis_tensor.select(0, batch_idx as i64);
-    let data: Vec<f32> = Vec::<f64>::from(row.to_kind(Kind::Double))
+    let data: Vec<f32> = Vec::<f64>::try_from(row.to_kind(Kind::Double))
+        .expect("vis tensor to vec")
         .iter()
         .map(|&v| v as f32)
         .collect();

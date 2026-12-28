@@ -660,6 +660,10 @@ install_rust_deps() {
                 sudo apt-get update -qq
                 sudo apt-get install -y -qq build-essential gfortran libopenblas-dev pkg-config
                 ok "System libraries installed"
+            elif command -v zypper &>/dev/null; then
+                echo "  Installing gcc, gcc-fortran, openblas-devel, pkg-config..."
+                sudo zypper install -y gcc gcc-fortran openblas-devel pkg-config
+                ok "System libraries installed"
             elif command -v dnf &>/dev/null; then
                 echo "  Installing gcc, gcc-fortran, openblas-devel, pkgconf..."
                 sudo dnf install -y gcc gcc-fortran openblas-devel pkgconf
