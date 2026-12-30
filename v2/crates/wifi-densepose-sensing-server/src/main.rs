@@ -103,6 +103,16 @@ use wifi_densepose_signal::ruvsense::pose_tracker::PoseTracker;
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
+fn parse_empty_motion_baseline(value: &str) -> Result<(u8, f64), String> {
+    let (node, score) = value.split_once('=').ok_or("expected NODE=SCORE")?;
+    let node = node.parse::<u8>().map_err(|_| "invalid node ID")?;
+    let score = score.parse::<f64>().map_err(|_| "invalid motion score")?;
+    if !(0.0..=1.0).contains(&score) {
+        return Err("motion score must be between 0 and 1".into());
+    }
+    Ok((node, score))
+}
+
 #[derive(Parser, Debug)]
 #[command(name = "sensing-server", about = "WiFi-DensePose sensing server")]
 struct Args {
@@ -307,6 +317,11 @@ struct Args {
     /// Start field model calibration on boot (empty room required)
     #[arg(long)]
     calibrate: bool,
+
+    /// ESP32 node ID and mean raw motion score measured in a known-empty room.
+    /// Repeat for each calibrated node, e.g. --empty-motion-baseline 5=0.5.
+    #[arg(long, value_name = "NODE=SCORE", value_parser = parse_empty_motion_baseline)]
+    empty_motion_baseline: Vec<(u8, f64)>,
 
     // ---------------------------------------------------------------
     // ADR-102: Edge Module Registry — surface the canonical Cognitum
@@ -1133,6 +1148,7 @@ struct BoundingBox {
 /// Each ESP32 node gets its own frame history, smoothing buffers, and vital
 /// sign detector so that data from different nodes is never mixed.
 struct NodeState {
+    empty_motion_baseline: Option<f64>,
     pub(crate) frame_history: VecDeque<Vec<f64>>,
     smoothed_person_score: f64,
     pub(crate) prev_person_count: usize,
@@ -1541,6 +1557,7 @@ impl NodeState {
             prev_person_count: 0,
             smoothed_motion: 0.0,
             current_motion_level: "absent".to_string(),
+            empty_motion_baseline: None,
             latest_classification_confidence: None,
             debounce_counter: 0,
             debounce_candidate: "absent".to_string(),
@@ -4762,7 +4779,10 @@ fn smooth_and_classify_node(ns: &mut NodeState, raw: &mut ClassificationInfo, ra
             ns.baseline_motion * (1.0 - baseline_alpha) + raw_motion * baseline_alpha;
     }
 
-    let adjusted = (raw_motion - ns.baseline_motion * 0.7).max(0.0);
+    // A measured empty-room floor can be subtracted in full. Keep the
+    // adaptive estimate separate so sustained activity cannot raise it.
+    let floor = ns.empty_motion_baseline.unwrap_or(ns.baseline_motion * 0.7);
+    let adjusted = (raw_motion - floor).max(0.0);
 
     ns.smoothed_motion = ns.smoothed_motion * (1.0 - motion_alpha) + adjusted * motion_alpha;
     let sm = ns.smoothed_motion;
@@ -4890,6 +4910,40 @@ mod smoothed_presence_tests {
         ns.smoothed_person_score = corr_persons_to_score(2);
         update_node_person_count(&mut ns);
         assert_eq!(ns.prev_person_count, 2);
+    }
+
+    #[test]
+    fn steady_high_empty_room_score_clears_presence() {
+        let mut ns = NodeState::new();
+        ns.empty_motion_baseline = Some(0.5);
+        ns.csi_fps_ema = 10.0;
+        let mut c = ClassificationInfo {
+            motion_level: "absent".into(),
+            presence: false,
+            confidence: 0.5,
+        };
+        for _ in 0..600 {
+            smooth_and_classify_node(&mut ns, &mut c, 0.5);
+        }
+        assert_eq!(c.motion_level, "absent");
+        assert!(!c.presence);
+        for _ in 0..100 {
+            smooth_and_classify_node(&mut ns, &mut c, 0.75);
+        }
+        assert_eq!(c.motion_level, "present_moving");
+        assert!(c.presence);
+        for _ in 0..100 {
+            smooth_and_classify_node(&mut ns, &mut c, 0.5);
+        }
+        assert!(!c.presence);
+    }
+
+    #[test]
+    fn empty_motion_baseline_requires_a_valid_node_and_score() {
+        assert_eq!(parse_empty_motion_baseline("5=0.5").unwrap(), (5, 0.5));
+        for input in ["5", "256=0.5", "5=NaN", "5=inf", "5=-0.1", "5=1.1"] {
+            assert!(parse_empty_motion_baseline(input).is_err());
+        }
     }
 
     #[test]
@@ -12524,6 +12578,7 @@ mod mediatek_room_update_tests {
 
 async fn udp_receiver_task(
     state: SharedState,
+    empty_motion_baselines: HashMap<u8, f64>,
     bind_ip: std::net::IpAddr,
     udp_port: u16,
     allowlist: std::sync::Arc<wifi_densepose_sensing_server::udp_bind::UdpSourceAllowlist>,
@@ -13265,6 +13320,7 @@ async fn udp_receiver_task(
                         sub_variances,
                         raw_motion,
                     ) = extract_features_from_frame(&frame, &ns.frame_history, sample_rate_hz);
+                    ns.empty_motion_baseline = empty_motion_baselines.get(&node_id).copied();
                     smooth_and_classify_node(ns, &mut classification, raw_motion);
 
                     // Adaptive override using cloned model (safe, no raw pointers).
@@ -15239,6 +15295,7 @@ async fn main() {
         };
         tokio::spawn(udp_receiver_task(
             state.clone(),
+            args.empty_motion_baseline.iter().copied().collect(),
             udp_bind_ip,
             args.udp_port,
             udp_allowlist,
