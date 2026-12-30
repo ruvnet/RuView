@@ -538,9 +538,8 @@ static void wifi_promiscuous_cb(void *buf, wifi_promiscuous_pkt_type_t type)
  * Ping the STA's gateway to request unicast traffic. Some APs send ICMP replies
  * at 802.11b rates, which produce no CSI (#2287); this is not a guaranteed
  * OFDM floor. Such APs need a LAN host sending unicast UDP to the node.
- * It is ADDITIVE — promiscuous capture (#396/#893) is left fully intact so
- * multistatic/multi-node sensing still hears other stations' frames. Mirrors
- * Espressif's esp-csi csi_recv_router reference.
+ * Unfiltered nodes also use promiscuous capture (#396/#893) for multistatic
+ * sensing. Filtered nodes rely on station traffic, including these replies.
  */
 static esp_ping_handle_t s_self_ping = NULL;
 static void csi_ping_cb_noop(esp_ping_handle_t hdl, void *args) { (void)hdl; (void)args; }
@@ -683,25 +682,26 @@ void csi_collector_init(void)
         ESP_LOGI(TAG, "WiFi modem sleep disabled (WIFI_PS_NONE) for CSI capture");
     }
 
-    /* Enable promiscuous mode — required for reliable CSI callbacks.
-     * Without this, CSI only fires on frames destined to this station,
-     * which may be very infrequent on a quiet network. */
-    ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
-    ESP_ERROR_CHECK(esp_wifi_set_promiscuous_rx_cb(wifi_promiscuous_cb));
+    /* A MAC filter drops frames after capture. Avoid the interrupt load
+     * altogether for filtered stations and rely on traffic addressed to us. */
+    if (!s_filter_mac_set) {
+        ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
+        ESP_ERROR_CHECK(esp_wifi_set_promiscuous_rx_cb(wifi_promiscuous_cb));
 
-    /* MGMT-only promiscuous filter + active probe injection (RuView#396).
-     *
-     * DATA frames cause 100-500+ WiFi HW interrupts/sec which crashes Core 0
-     * in wDev_ProcessFiq (SPI flash cache race in ESP-IDF WiFi blob).
-     * MGMT-only gives ~10 Hz (beacons). Probe request injection at 10 Hz
-     * adds ~10 Hz probe responses from APs → ~20 Hz total, matching the
-     * edge processing designed sample rate of 20 Hz. */
-    wifi_promiscuous_filter_t filt = {
-        .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT,
-    };
-    ESP_ERROR_CHECK(esp_wifi_set_promiscuous_filter(&filt));
+        /* MGMT-only promiscuous filter + active probe injection (RuView#396).
+         *
+         * DATA frames cause 100-500+ WiFi HW interrupts/sec which crashes Core 0
+         * in wDev_ProcessFiq (SPI flash cache race in ESP-IDF WiFi blob).
+         * MGMT-only gives ~10 Hz (beacons). Probe request injection at 10 Hz
+         * adds ~10 Hz probe responses from APs → ~20 Hz total, matching the
+         * edge processing designed sample rate of 20 Hz. */
+        wifi_promiscuous_filter_t filt = {
+            .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT,
+        };
+        ESP_ERROR_CHECK(esp_wifi_set_promiscuous_filter(&filt));
 
-    ESP_LOGI(TAG, "Promiscuous mode enabled (MGMT-only, RuView#396)");
+        ESP_LOGI(TAG, "Promiscuous mode enabled (MGMT-only, RuView#396)");
+    }
 
 #if CONFIG_SOC_WIFI_HE_SUPPORT
     /* Wi-Fi 6 targets (e.g. ESP32-C6): wifi_csi_config_t is wifi_csi_acquire_config_t
@@ -754,9 +754,7 @@ void csi_collector_init(void)
     ESP_LOGI(TAG, "edge DSP cadence=%dHz; raw CSI network cadence remains independent",
              CONFIG_EDGE_DSP_SAMPLE_HZ);
 
-    /* RuView#521/#954: start the connected-STA traffic source so the CSI engine
-     * receives a guaranteed OFDM unicast floor even when promiscuous capture is
-     * starved (display builds / quiet networks). Additive to #396/#893. */
+    /* Start the connected-STA traffic source in both capture modes. */
     csi_start_self_ping();
 }
 
@@ -890,10 +888,10 @@ static void hop_timer_cb(void *arg)
 
 void csi_collector_enable_data_capture(void)
 {
-    /* MGMT-only (RuView#396) starves the CSI callback on display-less boards
-     * (RuView#521/#893): beacons alone are sparse, yield collapses to 0 pps.
-     * Without a display there is no QSPI/SPI-flash cache contention with the
-     * DATA-frame interrupt load, so capture DATA frames too. */
+    if (s_filter_mac_set) {
+        return;
+    }
+
     wifi_promiscuous_filter_t filt = {
         .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA,
     };
