@@ -158,21 +158,23 @@ if [ $RUN_RUST -eq 1 ]; then
         # on Linux and want the full sweep.
         EXCLUDE="${RUVIEW_RUST_EXCLUDE:---exclude cog-pose-estimation}"
         echo "  Running (may take ~2-3 minutes; pass --quick to skip; exclude=\"$EXCLUDE\")..."
-        # set +o pipefail so a grep-with-no-matches inside the command
-        # substitution can return 1 without poisoning the parent
-        # script. Restore right after.
-        set +o pipefail
-        rust_out="$(cd "$V2_DIR" && cargo test --workspace $EXCLUDE --no-default-features --quiet 2>&1 || true)"
-        passed=$(echo "$rust_out" | grep -oE 'test result: ok\. [0-9]+ passed' \
-                 | awk '{sum += $4} END {print sum+0}')
-        failed=$(echo "$rust_out" | grep -oE '[0-9]+ failed' \
-                 | awk '{sum += $1} END {print sum+0}')
-        set -o pipefail
-        passed=${passed:-0}; failed=${failed:-0}
-        if [ "$failed" -eq 0 ] && [ "$passed" -gt 0 ]; then
+        # Stream Cargo output to the caller while capturing only the totals.
+        cargo_status=0
+        totals=$(
+            (cd "$V2_DIR" && cargo test --workspace $EXCLUDE --no-default-features) 2>&1 |
+                awk '
+                    { print > "/dev/stderr"; fflush("/dev/stderr") }
+                    /^test result: (ok|FAILED)\./ {
+                        passed += $4
+                        failed += $6
+                    }
+                    END { print passed+0, failed+0 }
+                '
+        ) || cargo_status=$?
+        read -r passed failed <<< "$totals"
+        if [ "$cargo_status" -eq 0 ] && [ "$failed" -eq 0 ] && [ "$passed" -gt 0 ]; then
             note_pass "Phase 3: $passed Rust tests passed, 0 failed (excluded: $EXCLUDE)"
         else
-            echo "$rust_out" | tail -10
             note_fail "Phase 3: Rust workspace tests failed (passed=$passed failed=$failed)"
         fi
     else
