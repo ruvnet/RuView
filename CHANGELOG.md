@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Nexmon CSI headers are decoded at the right offsets (#2827).** Frame control
+  is one byte, so the MAC, sequence number, chanspec and chip are no longer read
+  one byte late, and the transmitter MAC is kept. Bandwidth comes from the d11ac
+  chanspec bits (falling back to the CSI length), so 40 and 80 MHz captures are
+  no longer reported as 20 MHz. A header-only packet returns an error instead
+  of panicking, and Auto mode recognises the `0x1111` magic.
 - **Calibration can be promoted without `RUVIEW_INSTALLATION_ID` (#2622, #2642).**
   The server creates a private installation ID in its data directory when none
   is configured. The mDNS hostname does not change, and an ID file that cannot
