@@ -32,6 +32,7 @@ out of scope for the demo bridge.
 """
 from __future__ import annotations
 import json
+import math
 import os
 import re
 import sys
@@ -45,15 +46,46 @@ STALENESS_S = 10.0
 DEFAULT_PORT = int(os.environ.get("PORT", "3000"))
 
 
+def _valid_feature(d: object) -> bool:
+    """Validate the watcher's feature_state against the ADR-102/ADR-125 wire
+    contract before it crosses the HTTP/MCP boundary.
+
+    Without this guard, a malformed ESP32 snapshot (partial JSON write, a
+    string where a number belongs, NaN from `json.load`) either raises out of
+    the request handler or is silently coerced — `bool("false")` is True and
+    `float("nan")` never goes stale. A rejected snapshot is treated exactly
+    like a stale one: endpoints return 503 with the existing watcher hint.
+    """
+    if not isinstance(d, dict):
+        return False
+    if not isinstance(d.get("node_id"), str) or not d["node_id"]:
+        return False
+    if not isinstance(d.get("presence"), bool):
+        return False
+    for key in ("ts", "timestamp_ms", "n_persons", "confidence", "motion",
+                "privacy_class"):
+        value = d.get(key)
+        # bool is an int subclass but is not a valid telemetry number.
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        try:
+            # Huge JSON integers overflow float conversion in isfinite().
+            if not math.isfinite(value):
+                return False
+        except OverflowError:
+            return False
+    return True
+
+
 def _load_feature() -> dict | None:
     try:
         with open(FEATURE_FILE, "r") as fh:
             d = json.load(fh)
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+    except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError):
         return None
-    if not isinstance(d, dict):
+    if not _valid_feature(d):
         return None
-    age = time.time() - float(d.get("ts", 0))
+    age = time.time() - d["ts"]
     if age > STALENESS_S:
         return None
     return d

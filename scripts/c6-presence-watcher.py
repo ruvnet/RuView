@@ -41,6 +41,7 @@ Usage:
 from __future__ import annotations
 import argparse
 import json
+import math
 import os
 import signal
 import socket
@@ -121,6 +122,12 @@ def parse_packet(buf: bytes):
      anomaly, env_shift, coherence,
      qflags, _reserved, crc) = fields
     if magic != RV_FEATURE_STATE_MAGIC:
+        return None
+    # A CRC-valid frame can still carry NaN/Inf floats (corrupt sensor read
+    # or bit flip). Dropping it here keeps bare NaN/Infinity tokens out of
+    # the feature JSON consumed by ruview-sensing-server.py and the MCP
+    # vitals tools — strict JSON readers reject those tokens outright.
+    if any(not math.isfinite(value) for value in fields[5:14]):
         return None
     # CRC32 over bytes [0..end-4]. Firmware uses IEEE poly == zlib.crc32.
     expected = zlib.crc32(buf[:-4]) & 0xFFFFFFFF
