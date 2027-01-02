@@ -854,6 +854,11 @@ impl CsiParser {
             return CsiPacketFormat::PicoScenes;
         }
 
+        // Check for Nexmon CSI (nexmon_csi UDP payload starts with magic 0x1111)
+        if data.len() >= 18 && data[0] == 0x11 && data[1] == 0x11 {
+            return CsiPacketFormat::NexmonCsi;
+        }
+
         // Default to raw binary
         CsiPacketFormat::RawBinary
     }
@@ -1059,49 +1064,74 @@ impl CsiParser {
     }
 
     /// Parse Nexmon CSI format
+    ///
+    /// UDP payload layout, matching the packed `struct csi_udp_frame` in
+    /// seemoo-lab/nexmon_csi (`src/csi_extractor.c`):
+    ///
+    /// | bytes | field                                     |
+    /// |-------|-------------------------------------------|
+    /// | 0-1   | magic `0x1111`                            |
+    /// | 2     | RSSI (`i8`)                               |
+    /// | 3     | frame control (`u8`)                      |
+    /// | 4-9   | source MAC                                |
+    /// | 10-11 | sequence number                           |
+    /// | 12-13 | core (bits 0-2) / spatial stream (bits 3-5) |
+    /// | 14-15 | chanspec (d11ac layout)                   |
+    /// | 16-17 | chip version                              |
+    /// | 18-   | CSI: `nfft` x (`i16` real, `i16` imag)    |
     fn parse_nexmon(&self, data: &[u8]) -> Result<CsiPacket, AdapterError> {
-        // Nexmon CSI UDP packet format
-        if data.len() < 18 {
-            return Err(AdapterError::DataFormat("Nexmon packet too short".into()));
+        const HEADER_LEN: usize = 18;
+        const BYTES_PER_SC: usize = 4; // 2 bytes real + 2 bytes imag
+
+        // Header plus at least one CSI value; a header-only datagram is an error.
+        if data.len() < HEADER_LEN + BYTES_PER_SC {
+            return Err(AdapterError::DataFormat(
+                "Nexmon packet too short (no CSI after the 18-byte header)".into(),
+            ));
         }
 
         // Parse header
         let _magic = u16::from_le_bytes([data[0], data[1]]);
         let rssi = data[2] as i8;
-        let fc = u16::from_le_bytes([data[3], data[4]]);
-        let _src_mac = &data[5..11];
-        let seq = u16::from_le_bytes([data[11], data[12]]);
-        let _core_revid = u16::from_le_bytes([data[13], data[14]]);
-        let chan_spec = u16::from_le_bytes([data[15], data[16]]);
-        let chip = u16::from_le_bytes([data[17], data[18]]);
+        let fc = data[3] as u16;
+        let mut src_mac = [0u8; 6];
+        src_mac.copy_from_slice(&data[4..10]);
+        let seq = u16::from_le_bytes([data[10], data[11]]);
+        let _core_ss = u16::from_le_bytes([data[12], data[13]]);
+        let chan_spec = u16::from_le_bytes([data[14], data[15]]);
+        let chip = u16::from_le_bytes([data[16], data[17]]);
 
-        // Determine bandwidth from chanspec
-        let bandwidth = match (chan_spec >> 8) & 0x7 {
-            0 => Bandwidth::HT20,
-            1 => Bandwidth::HT40,
-            2 => Bandwidth::VHT80,
-            _ => Bandwidth::HT20,
+        let num_subcarriers = (data.len() - HEADER_LEN) / BYTES_PER_SC;
+
+        // d11ac chanspec: bits 11-13 hold the bandwidth (0x1000 = 20 MHz,
+        // 0x1800 = 40 MHz, 0x2000 = 80 MHz, 0x2800 = 160 MHz). Fall back to the
+        // CSI length (64/128/256/512 subcarriers) for other encodings.
+        let bandwidth = match (chan_spec & 0x3800) >> 11 {
+            2 => Bandwidth::HT20,
+            3 => Bandwidth::HT40,
+            4 => Bandwidth::VHT80,
+            5 => Bandwidth::VHT160,
+            _ => match num_subcarriers {
+                128 => Bandwidth::HT40,
+                256 => Bandwidth::VHT80,
+                512 => Bandwidth::VHT160,
+                _ => Bandwidth::HT20,
+            },
         };
 
         let channel = (chan_spec & 0xFF) as u8;
 
         // Parse CSI data
-        let csi_start = 18;
-        let bytes_per_sc = 4; // 2 bytes real + 2 bytes imag
-        let num_subcarriers = (data.len() - csi_start) / bytes_per_sc;
-
         let mut amplitudes = Vec::with_capacity(num_subcarriers);
         let mut phases = Vec::with_capacity(num_subcarriers);
 
         for i in 0..num_subcarriers {
-            let offset = csi_start + i * bytes_per_sc;
-            if offset + 3 < data.len() {
-                let real = i16::from_le_bytes([data[offset], data[offset + 1]]) as f64;
-                let imag = i16::from_le_bytes([data[offset + 2], data[offset + 3]]) as f64;
+            let offset = HEADER_LEN + i * BYTES_PER_SC;
+            let real = i16::from_le_bytes([data[offset], data[offset + 1]]) as f64;
+            let imag = i16::from_le_bytes([data[offset + 2], data[offset + 3]]) as f64;
 
-                amplitudes.push((real * real + imag * imag).sqrt());
-                phases.push(imag.atan2(real));
-            }
+            amplitudes.push((real * real + imag * imag).sqrt());
+            phases.push(imag.atan2(real));
         }
 
         Ok(CsiPacket {
@@ -1112,6 +1142,7 @@ impl CsiParser {
             rssi,
             noise_floor: -92,
             metadata: CsiPacketMetadata {
+                tx_mac: src_mac,
                 channel,
                 bandwidth,
                 sequence_num: seq,
@@ -1304,6 +1335,86 @@ impl From<CsiPacket> for CsiReadings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Builds a nexmon_csi UDP payload exactly as the firmware lays it out
+    /// (`struct csi_udp_frame` in seemoo-lab/nexmon_csi `src/csi_extractor.c`).
+    fn nexmon_payload(
+        rssi: i8,
+        fc: u8,
+        seq: u16,
+        chanspec: u16,
+        chip: u16,
+        nfft: usize,
+    ) -> Vec<u8> {
+        let mut d = Vec::new();
+        d.extend_from_slice(&0x1111u16.to_le_bytes());
+        d.push(rssi as u8);
+        d.push(fc);
+        d.extend_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+        d.extend_from_slice(&seq.to_le_bytes());
+        d.extend_from_slice(&0u16.to_le_bytes());
+        d.extend_from_slice(&chanspec.to_le_bytes());
+        d.extend_from_slice(&chip.to_le_bytes());
+        for k in 0..nfft {
+            d.extend_from_slice(&(k as i16).to_le_bytes());
+            d.extend_from_slice(&(-(k as i16)).to_le_bytes());
+        }
+        d
+    }
+
+    #[test]
+    fn test_parse_nexmon_header_fields() {
+        // 80 MHz on channel 42: d11ac chanspec 0xe02a (5 GHz | 80 MHz | ch 42),
+        // chip 0x4345 = BCM43455c0 (Raspberry Pi)
+        let parser = CsiParser::new(CsiPacketFormat::NexmonCsi);
+        let data = nexmon_payload(-45, 0x08, 0x1234, 0xe02a, 0x4345, 256);
+        let packet = parser.parse(&data).unwrap();
+        assert_eq!(packet.rssi, -45);
+        assert_eq!(packet.metadata.frame_control, 0x08);
+        assert_eq!(packet.metadata.tx_mac, [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+        assert_eq!(packet.metadata.sequence_num, 0x1234);
+        assert_eq!(packet.metadata.channel, 42);
+        assert_eq!(packet.metadata.bandwidth, Bandwidth::VHT80);
+        assert_eq!(packet.source_id, format!("nexmon_{}", 0x4345));
+        assert_eq!(packet.amplitudes.len(), 256);
+        assert_eq!(packet.amplitudes[3], (3.0f64 * 3.0 + 3.0 * 3.0).sqrt());
+    }
+
+    #[test]
+    fn test_parse_nexmon_bandwidth_from_chanspec() {
+        let parser = CsiParser::new(CsiPacketFormat::NexmonCsi);
+        for (chanspec, nfft, expected) in [
+            (0xd024u16, 64usize, Bandwidth::HT20), // 20 MHz, ch 36
+            (0xd826, 128, Bandwidth::HT40),        // 40 MHz, ch 38
+            (0xe02a, 256, Bandwidth::VHT80),       // 80 MHz, ch 42
+        ] {
+            let packet = parser
+                .parse(&nexmon_payload(-50, 0, 1, chanspec, 0x4345, nfft))
+                .unwrap();
+            assert_eq!(
+                packet.metadata.bandwidth, expected,
+                "chanspec {:#06x}",
+                chanspec
+            );
+            assert_eq!(packet.metadata.channel, (chanspec & 0xff) as u8);
+        }
+    }
+
+    #[test]
+    fn test_parse_nexmon_header_only_packet_is_rejected() {
+        // 18 bytes = header without CSI: must return an error, not panic
+        let parser = CsiParser::new(CsiPacketFormat::NexmonCsi);
+        let data = nexmon_payload(-45, 0x08, 1, 0xe02a, 0x4345, 0);
+        assert_eq!(data.len(), 18);
+        assert!(parser.parse(&data).is_err());
+    }
+
+    #[test]
+    fn test_parser_detect_nexmon() {
+        let parser = CsiParser::new(CsiPacketFormat::Auto);
+        let data = nexmon_payload(-45, 0x08, 1, 0xe02a, 0x4345, 64);
+        assert_eq!(parser.detect_format(&data), CsiPacketFormat::NexmonCsi);
+    }
 
     #[test]
     fn test_receiver_config_udp() {
