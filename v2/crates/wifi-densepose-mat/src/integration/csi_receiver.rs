@@ -1065,21 +1065,23 @@ impl CsiParser {
             return Err(AdapterError::DataFormat("Nexmon packet too short".into()));
         }
 
-        // Parse header
+        // Parse header (packed nexmon_csi UDP frame: magic[0..2], rssi[2], fc[3],
+        // src_mac[4..10], seq[10..12], csiconf[12..14], chanspec[14..16], chip[16..18])
         let _magic = u16::from_le_bytes([data[0], data[1]]);
         let rssi = data[2] as i8;
-        let fc = u16::from_le_bytes([data[3], data[4]]);
-        let _src_mac = &data[5..11];
-        let seq = u16::from_le_bytes([data[11], data[12]]);
-        let _core_revid = u16::from_le_bytes([data[13], data[14]]);
-        let chan_spec = u16::from_le_bytes([data[15], data[16]]);
-        let chip = u16::from_le_bytes([data[17], data[18]]);
+        let fc = u16::from(data[3]);
+        let _src_mac = &data[4..10];
+        let seq = u16::from_le_bytes([data[10], data[11]]);
+        let _core_revid = u16::from_le_bytes([data[12], data[13]]);
+        let chan_spec = u16::from_le_bytes([data[14], data[15]]);
+        let chip = u16::from_le_bytes([data[16], data[17]]);
 
-        // Determine bandwidth from chanspec
-        let bandwidth = match (chan_spec >> 8) & 0x7 {
-            0 => Bandwidth::HT20,
-            1 => Bandwidth::HT40,
-            2 => Bandwidth::VHT80,
+        // Determine bandwidth from d11ac chanspec (WL_CHANSPEC_BW_MASK = 0x3800)
+        let bandwidth = match chan_spec & 0x3800 {
+            0x1000 => Bandwidth::HT20,
+            0x1800 => Bandwidth::HT40,
+            0x2000 => Bandwidth::VHT80,
+            0x2800 => Bandwidth::VHT160,
             _ => Bandwidth::HT20,
         };
 
@@ -1420,5 +1422,46 @@ mod tests {
         // Extract packet
         let packet_data = receiver.extract_packet_from_buffer();
         assert!(packet_data.is_some());
+    }
+
+    #[test]
+    fn test_parse_nexmon_header_offsets_and_bandwidth() {
+        let parser = CsiParser::new(CsiPacketFormat::NexmonCsi);
+        // Packed nexmon_csi UDP frame: magic(2), rssi(1), fc(1), mac(6), seq(2), csiconf(2), chanspec(2), chip(2), 1 subcarrier(4)
+        let mut data = Vec::with_capacity(22);
+        data.extend_from_slice(&0x1111u16.to_le_bytes()); // bytes 0..2: magic
+        data.push((-45i8) as u8);                         // byte 2: rssi
+        data.push(0x08u8);                                // byte 3: fc (1 byte)
+        data.extend_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]); // bytes 4..10: src_mac
+        data.extend_from_slice(&0x1234u16.to_le_bytes()); // bytes 10..12: seq
+        data.extend_from_slice(&0x0001u16.to_le_bytes()); // bytes 12..14: csiconf
+        data.extend_from_slice(&0xe02au16.to_le_bytes()); // bytes 14..16: chanspec (80 MHz = 0x2000, ch 42 = 0x2a)
+        data.extend_from_slice(&0x4345u16.to_le_bytes()); // bytes 16..18: chip (BCM43455c0)
+        data.extend_from_slice(&3i16.to_le_bytes());      // bytes 18..20: real
+        data.extend_from_slice(&4i16.to_le_bytes());      // bytes 20..22: imag
+
+        let packet = parser.parse(&data).unwrap();
+        assert_eq!(packet.rssi, -45);
+        assert_eq!(packet.metadata.frame_control, 0x08);
+        assert_eq!(packet.metadata.sequence_num, 0x1234);
+        assert_eq!(packet.metadata.channel, 42);
+        assert_eq!(packet.metadata.bandwidth, Bandwidth::VHT80);
+        assert_eq!(packet.source_id, format!("nexmon_{}", 0x4345u16));
+        assert_eq!(packet.amplitudes.len(), 1);
+        assert!((packet.amplitudes[0] - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_parse_nexmon_18_byte_header_only_no_panic() {
+        let parser = CsiParser::new(CsiPacketFormat::NexmonCsi);
+        let mut data = vec![0u8; 18];
+        data[0..2].copy_from_slice(&0x1111u16.to_le_bytes());
+        data[14..16].copy_from_slice(&0x1824u16.to_le_bytes()); // 40 MHz (0x1800), ch 36 (0x24)
+        data[16..18].copy_from_slice(&0x4345u16.to_le_bytes());
+
+        let packet = parser.parse(&data).unwrap();
+        assert_eq!(packet.metadata.channel, 36);
+        assert_eq!(packet.metadata.bandwidth, Bandwidth::HT40);
+        assert_eq!(packet.amplitudes.len(), 0);
     }
 }
